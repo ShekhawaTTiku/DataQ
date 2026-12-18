@@ -27,9 +27,9 @@ test.describe("Suite C — Core Wizard UX, Stepper Locks, Scroll, Error Recovery
     await expect(step3Btn).toBeDisabled();
     await expect(step4Btn).toBeDisabled();
 
-    // Error recovery: upload invalid .txt file -> error banner -> upload valid CSV -> clears cleanly
+    // Error recovery: unsupported .bin file -> error banner -> valid CSV clears the error.
     await page.locator('input[type="file"]').setInputFiles({
-      name: "invalid.txt",
+      name: "invalid.bin",
       mimeType: "text/plain",
       buffer: Buffer.from("invalid content"),
     });

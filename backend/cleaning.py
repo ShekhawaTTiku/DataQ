@@ -11,6 +11,7 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
 from backend.profiler import is_missing_series
+from backend.formats import cleaned_filename
 from backend.schemas import (
     ApprovedConfiguration, CleaningAction, CleaningChange, CleaningSuggestion, CleaningSummary,
 )
@@ -95,21 +96,21 @@ def clean_dataframe(
             id=deduplicate.id, action="remove_rows", label=deduplicate.label, rows_removed=int(duplicates.sum()),
         ))
 
-    source = Path(config.filename)
+    format_name = config.evidence.reader.format if config.evidence else Path(config.filename).suffix.lower()[1:]
     return cleaned.reset_index(drop=True), CleaningSummary(
         source_run_id=source_run_id, original_score=original_score,
         original_rows=len(df), original_columns=len(df.columns),
         remaining_rows=len(cleaned), remaining_columns=len(cleaned.columns),
         retained_rows_sha256=sha256(cleaned.index.to_numpy(dtype="<i8").tobytes()).hexdigest(),
-        filename=f"{source.stem}_cleaned{source.suffix}", changes=changes,
+        filename=cleaned_filename(config.filename, format_name), changes=changes,
         skipped_checks=_skipped_checks(config, profile, drop_columns),
     )
 
 
-def export_cleaned(df: pd.DataFrame, sheet: str | None) -> tuple[bytes, str]:
+def export_cleaned(df: pd.DataFrame, sheet: str | None, *, cleaned_format: str | None = None) -> tuple[bytes, str]:
     """Write the scored table only, with no Pandas index or executable Excel formulas."""
     output = BytesIO()
-    if sheet is None:
+    if (cleaned_format or ("csv" if sheet is None else "xlsx")) == "csv":
         df.to_csv(output, index=False, encoding="utf-8-sig", lineterminator="\r\n")
         return output.getvalue(), "text/csv"
 

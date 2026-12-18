@@ -70,11 +70,15 @@ export function DimensionDefinitions() {
 export function HelpContent({health, unavailable}: { health:HealthResponse|null; unavailable:boolean }) {
   return <>
     <ol className="help-steps">
-      <li><strong>Upload a dataset.</strong> Choose a CSV or Excel file up to 50 MiB, or try a sample. Check the sheet and column labels.</li>
+      <li><strong>Upload a dataset.</strong> Choose CSV, Excel (XLSX or XLS), delimited TXT, flat JSON or XML, or Parquet up to 50 MiB. Check the sheet and column labels.</li>
       <li><strong>Add context.</strong> Choose a domain and describe your goal. Add a key or date to check duplicates or freshness.</li>
       <li><strong>Review the blueprint.</strong> Choose which rules to run and set weights that add up to 100%.</li>
       <li><strong>Read the dashboard.</strong> Open a dimension to see findings. Select fixes, compare the scores and download a cleaned copy.</li>
     </ol>
+    <section className="flow"><h3>Cleaned file formats</h3>
+      <p>XLS downloads use XLSX. TXT, JSON, XML and Parquet downloads use CSV. The download contains the retained flat table. CSV exports flatten JSON and XML, express Parquet values as text and write nulls as empty fields. Workbook downloads contain values from one worksheet.</p>
+      <p>Import CSV columns as text to keep leading zeros and avoid running formulas.</p>
+    </section>
     <section className="flow">
       <h3>Data and privacy</h3>
       <p>Files and results are stored on this computer and stay there after you start over. Scoring and cleaning always run locally.</p>

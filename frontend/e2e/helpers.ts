@@ -37,6 +37,7 @@ export function attachRuntimeMonitors(
 
   page.on("console", (msg) => {
     if (msg.type() === "error") {
+      if (options.allow4xx && /^Failed to load resource: the server responded with a status of 4\d\d\b/.test(msg.text())) return;
       consoleErrors.push(msg.text());
     }
   });

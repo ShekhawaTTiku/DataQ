@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from contextlib import asynccontextmanager
+import tempfile
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -12,15 +13,24 @@ from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from pydantic import ValidationError
 
 from backend.cleaning import CleaningError, clean_dataframe, export_cleaned
 from backend.config import BASE_DIR, get_settings
-from backend.database import Blueprint, Dataset, QualityRun, get_db, init_db
+from backend.database import Blueprint, BlueprintDetails, Dataset, DatasetAnalysis, QualityRun, RunDetails, get_db, init_db
+from backend.storage import canonical_hash, comparison_hash, replace_analysis, run_details, schema_hash
+from backend.formats import FORMATS
 from backend.llm_service import generate_blueprint
 from backend.profiler import ProfileError, profile_dataframe, profile_file
 from backend.schemas import (
     ApprovedConfiguration,
+    ApprovalEvidence,
+    ReaderSpec,
+    RuleOrigin,
+    RunSummary,
     BlueprintResponse,
     CleaningAction,
     CleaningRequest,
@@ -31,12 +41,12 @@ from backend.schemas import (
     DimensionResult,
     HealthResponse,
     QualityReportResponse,
-    ScoreRequest,
+    ScoreInput,
     SelectSheetRequest,
     SheetInfo,
     SuggestedRules,
 )
-from backend.scoring import SCORING_VERSION, classify_health_status, load_dataset_for_scoring, run_deterministic_scoring
+from backend.scoring import SCORING_VERSION, classify_health_status, load_dataset_for_scoring, resolve_validity_checks, run_deterministic_scoring
 
 
 @asynccontextmanager
@@ -63,6 +73,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def storage_error(_request, exc: SQLAlchemyError):
+    if isinstance(exc, OperationalError) and any(word in str(exc.orig).lower() for word in ("locked", "busy")):
+        return JSONResponse(status_code=503, content={"detail": "Storage is busy. Try again."})
+    return JSONResponse(status_code=500, content={"detail": "Could not save or read local storage. Try again."})
 
 
 @app.get("/api/health", response_model=HealthResponse)
@@ -92,7 +109,7 @@ def _extract_profile_snapshot(profile: dict) -> dict:
     }
 
 
-def _build_upload_response(dataset_id: str, filename: str, profile: dict) -> DatasetUploadResponse:
+def _build_upload_response(dataset_id: str, filename: str, profile: dict, analysis: DatasetAnalysis) -> DatasetUploadResponse:
     return DatasetUploadResponse(
         dataset_id=dataset_id,
         filename=filename,
@@ -105,6 +122,7 @@ def _build_upload_response(dataset_id: str, filename: str, profile: dict) -> Dat
         overall_null_percentage=profile["overall_null_percentage"],
         columns=[ColumnProfile.model_validate(c) for c in profile["columns"]],
         preview_rows=profile["preview_rows"],
+        profile_id=analysis.profile_id, schema_hash=analysis.schema_hash, reader=profile["reader"],
     )
 
 
@@ -113,14 +131,14 @@ def upload_dataset(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> DatasetUploadResponse:
-    """Upload a .csv or .xlsx file, profile it locally, and persist metadata."""
+    """Upload and profile a supported local dataset and persist its metadata."""
     settings = get_settings()
-    filename = Path(file.filename or "upload").name
+    filename = Path((file.filename or "upload").replace("\\", "/")).name
     ext = Path(filename).suffix.lower()
-    if ext not in {".csv", ".xlsx"}:
+    if ext not in FORMATS:
         raise HTTPException(
             status_code=400,
-            detail="Unsupported file format. Please upload a .csv or .xlsx file.",
+            detail="Unsupported file format. Choose CSV, XLSX, XLS, TXT, JSON, XML or Parquet.",
         )
 
     dataset_id = str(uuid.uuid4())
@@ -174,8 +192,10 @@ def upload_dataset(
         profile_json=json.dumps(profile_without_preview),
     )
     try:
-        response = _build_upload_response(dataset_id, filename, profile)
         db.add(db_dataset)
+        db.flush()
+        analysis = replace_analysis(db, dataset_id, profile)
+        response = _build_upload_response(dataset_id, filename, profile, analysis)
         db.commit()
         return response
     except Exception:
@@ -184,15 +204,75 @@ def upload_dataset(
         raise
 
 
-def _verify_file(dataset: Dataset) -> str:
+@contextmanager
+def _verified_copy(dataset: Dataset):
+    """Parse only the bounded private copy of the bytes that were hashed."""
+    with tempfile.TemporaryDirectory(prefix="datagrade-read-") as folder:
+        path = Path(folder) / Path(dataset.file_path).name
+        digest = hashlib.sha256()
+        limit = get_settings().MAX_UPLOAD_MB * 1024 * 1024
+        size = 0
+        try:
+            with Path(dataset.file_path).open("rb") as stream, path.open("wb") as copy:
+                while chunk := stream.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise HTTPException(413, "File exceeds the upload limit. Upload a smaller file.")
+                    digest.update(chunk)
+                    copy.write(chunk)
+        except OSError as exc:
+            raise HTTPException(404, "Uploaded file is missing or unreadable. Upload it again.") from exc
+        fingerprint = digest.hexdigest()
+        if dataset.file_sha256 and fingerprint != dataset.file_sha256:
+            raise HTTPException(409, "The saved file changed. Upload it again before continuing.")
+        yield path, fingerprint
+
+
+def _profile_token(db: Session, dataset_id: str) -> str | None:
+    analysis = db.get(DatasetAnalysis, dataset_id)
+    return analysis.profile_id if analysis else None
+
+
+def _lock_profile(db: Session, dataset_id: str, token: str | None, digest: str | None) -> Dataset:
+    db.rollback()
+    if db.bind.dialect.name == "sqlite":
+        try:
+            db.execute(text("BEGIN IMMEDIATE"))
+        except OperationalError as exc:
+            db.rollback()
+            raise HTTPException(503, "Storage is busy. Try again.") from exc
+    dataset = db.get(Dataset, dataset_id)
+    if dataset is None or dataset.file_sha256 != digest or _profile_token(db, dataset_id) != token:
+        db.rollback()
+        raise HTTPException(409, "The active profile changed. Review the current dataset and try again.")
+    return dataset
+
+
+def _analysis_for(db: Session, dataset: Dataset) -> DatasetAnalysis:
+    analysis = db.get(DatasetAnalysis, dataset.id)
+    if analysis:
+        return analysis
+    if not dataset.file_sha256:
+        raise HTTPException(409, "This profile predates file verification. Upload the file again.")
+    dataset_id, digest = dataset.id, dataset.file_sha256
+    previous = json.loads(dataset.profile_json)
     try:
-        with Path(dataset.file_path).open("rb") as stream:
-            fingerprint = hashlib.file_digest(stream, "sha256").hexdigest()
-    except OSError as exc:
-        raise HTTPException(404, "Uploaded file is missing or unreadable. Upload it again.") from exc
-    if dataset.file_sha256 and fingerprint != dataset.file_sha256:
-        raise HTTPException(409, "The saved file changed. Upload it again before continuing.")
-    return fingerprint
+        with _verified_copy(dataset) as (path, _):
+            profile = profile_file(path, dataset.filename, get_settings().MAX_UPLOAD_MB, dataset.selected_sheet)
+    except ProfileError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+    def identity(columns):
+        return [(c["name"], c["inferred_type"]) for c in columns]
+    if identity(previous["columns"]) != identity(profile["columns"]):
+        raise HTTPException(409, "The stored profile no longer matches the source. Reselect the sheet or upload again.")
+    _lock_profile(db, dataset_id, None, digest)
+    analysis = replace_analysis(db, dataset_id, profile)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return analysis
 
 
 def _validate_columns(questionnaire: ContextQuestionnaire, profile: dict) -> None:
@@ -207,34 +287,40 @@ def select_dataset_sheet(
     dataset_id: str,
     payload: SelectSheetRequest,
     db: Session = Depends(get_db),
+    expected_profile_id: str | None = None,
 ) -> DatasetUploadResponse:
-    """Re-profile a specific worksheet of an uploaded .xlsx dataset and update SQLite."""
+    """Re-profile a worksheet of an uploaded workbook and update SQLite."""
     dataset = db.get(Dataset, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found.")
 
     file_path = Path(dataset.file_path)
-    if file_path.suffix.lower() != ".xlsx":
+    if not FORMATS.get(file_path.suffix.lower()) or not FORMATS[file_path.suffix.lower()].workbook:
         raise HTTPException(
             status_code=400,
-            detail="Sheet selection is only supported for .xlsx workbooks.",
+            detail="Sheet selection is only supported for XLS and XLSX workbooks.",
         )
 
-    fingerprint = _verify_file(dataset)
+    token = _profile_token(db, dataset_id)
+    digest = dataset.file_sha256
+    if expected_profile_id is not None and expected_profile_id != token:
+        raise HTTPException(409, "The active profile changed. Review the current dataset.")
     settings = get_settings()
     try:
-        profile = profile_file(
-            file_path,
-            filename=dataset.filename,
-            max_upload_mb=settings.MAX_UPLOAD_MB,
-            sheet_name=payload.sheet_name,
-            available_sheets=json.loads(dataset.available_sheets_json or "[]") if dataset.file_sha256 else None,
-        )
+        with _verified_copy(dataset) as (verified_path, fingerprint):
+            profile = profile_file(
+                verified_path,
+                filename=dataset.filename,
+                max_upload_mb=settings.MAX_UPLOAD_MB,
+                sheet_name=payload.sheet_name,
+                available_sheets=json.loads(dataset.available_sheets_json or "[]") if dataset.file_sha256 else None,
+            )
     except ProfileError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     profile_without_preview = _extract_profile_snapshot(profile)
 
+    dataset = _lock_profile(db, dataset_id, token, digest)
     dataset.file_sha256 = fingerprint
     dataset.sheet_name = profile["selected_sheet"]
     dataset.selected_sheet = profile["selected_sheet"]
@@ -242,9 +328,14 @@ def select_dataset_sheet(
     dataset.row_count = profile["row_count"]
     dataset.col_count = profile["col_count"]
     dataset.profile_json = json.dumps(profile_without_preview)
-    db.commit()
-
-    return _build_upload_response(dataset.id, dataset.filename, profile)
+    analysis = replace_analysis(db, dataset_id, profile)
+    response = _build_upload_response(dataset.id, dataset.filename, profile, analysis)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return response
 
 
 @app.post("/api/datasets/{dataset_id}/blueprint", response_model=BlueprintResponse)
@@ -253,6 +344,7 @@ def create_blueprint(
     questionnaire: ContextQuestionnaire,
     db: Session = Depends(get_db),
     use_cloud: bool = True,
+    expected_profile_id: str | None = None,
 ) -> BlueprintResponse:
     """Generate a scoring blueprint from metadata-only profile + questionnaire."""
     dataset = db.get(Dataset, dataset_id)
@@ -261,6 +353,10 @@ def create_blueprint(
 
     if not dataset.file_sha256:
         raise HTTPException(409, "This profile predates file verification. Upload the file again.")
+    analysis = _analysis_for(db, dataset)
+    token, schema, digest = analysis.profile_id, analysis.schema_hash, dataset.file_sha256
+    if expected_profile_id is not None and expected_profile_id != token:
+        raise HTTPException(409, "The active profile changed. Review the current dataset.")
     profile = json.loads(dataset.profile_json)
     _validate_columns(questionnaire, profile)
     source_sheet = dataset.selected_sheet or dataset.sheet_name
@@ -269,7 +365,7 @@ def create_blueprint(
     result = generate_blueprint(
         profile=profile, questionnaire=questionnaire, settings=get_settings(), use_cloud=use_cloud
     )
-    db.refresh(dataset)
+    dataset = _lock_profile(db, dataset_id, token, digest)
     if source_sheet != (dataset.selected_sheet or dataset.sheet_name):
         raise HTTPException(409, "The sheet changed during planning. Review the new context.")
 
@@ -292,8 +388,20 @@ def create_blueprint(
             }
         ),
     )
-    db.add(db_blueprint)
-    db.commit()
+    origins = [RuleOrigin(id=rule.id, origin="local" if result["provider_used"] == "default_fallback" else "planner", editable=False)
+               for field in SuggestedRules.model_fields for rule in getattr(result["suggested_rules"], field)]
+    try:
+        db.add(db_blueprint)
+        db.flush()
+        db.add(BlueprintDetails(blueprint_id=blueprint_id, profile_id=token, schema_hash=schema,
+                                origins_json=json.dumps([origin.model_dump() for origin in origins]),
+                                revision_hash=canonical_hash("blueprint:1", [schema, SCORING_VERSION,
+                                    questionnaire.model_dump(mode="json"), result["weights"].model_dump(mode="json"),
+                                    result["suggested_rules"].model_dump(mode="json")])))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
     return BlueprintResponse(
         blueprint_id=blueprint_id,
@@ -306,13 +414,14 @@ def create_blueprint(
         overall_strategy=result["overall_strategy"],
         dimension_rationales=result["dimension_rationales"],
         suggested_rules=result["suggested_rules"],
+        profile_id=token, origins=origins,
     )
 
 
 @app.post("/api/datasets/{dataset_id}/score", response_model=QualityReportResponse)
 def score_dataset(
     dataset_id: str,
-    payload: ScoreRequest,
+    payload: ScoreInput,
     db: Session = Depends(get_db),
 ) -> QualityReportResponse:
     """Run deterministic 6-dimension scoring using the user-confirmed blueprint."""
@@ -340,16 +449,25 @@ def score_dataset(
             raise HTTPException(422, "The suggested rules changed. Only enable or disable existing rules.")
     profile = json.loads(dataset.profile_json)
     _validate_columns(payload.questionnaire, profile)
-    fingerprint = _verify_file(dataset)
+    analysis = _analysis_for(db, dataset)
+    token, schema, digest = analysis.profile_id, analysis.schema_hash, dataset.file_sha256
+    details = db.get(BlueprintDetails, blueprint.id)
+    if details and details.profile_id != token:
+        raise HTTPException(409, "This blueprint belongs to an earlier profile. Generate a new blueprint.")
+    try:
+        reader = ReaderSpec.model_validate_json(analysis.reader_json)
+    except ValidationError as exc:
+        raise HTTPException(409, "The saved reader is unsupported. Reselect or upload the dataset again.") from exc
     settings = get_settings()
     try:
-        df = load_dataset_for_scoring(
-            Path(dataset.file_path),
-            selected_sheet=target_sheet,
-            max_upload_mb=settings.MAX_UPLOAD_MB,
-        )
+        with _verified_copy(dataset) as (path, fingerprint):
+            df = load_dataset_for_scoring(path, selected_sheet=target_sheet,
+                                          max_upload_mb=settings.MAX_UPLOAD_MB, reader=reader)
     except ProfileError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    if list(df.columns) != [column["name"] for column in profile["columns"]]:
+        raise HTTPException(409, "The source columns no longer match this profile. Upload or reselect the file.")
 
     now = datetime.now(timezone.utc)
     config = ApprovedConfiguration(
@@ -360,7 +478,11 @@ def score_dataset(
         reference_utc=now.isoformat(),
         scoring_version=SCORING_VERSION,
         warnings=profile.get("warnings", []),
+        evidence=ApprovalEvidence(profile_id=token, schema_hash=schema, reader=reader,
+                                  origins=json.loads(details.origins_json) if details else [],
+                                  resolved_validity_checks=resolve_validity_checks(profile, payload.rules), approval_hash=""),
     )
+    config.evidence.approval_hash = _approval_hash(config)
     score_output = run_deterministic_scoring(
         df=df,
         profile=profile,
@@ -370,12 +492,20 @@ def score_dataset(
         reference_now=now,
     )
 
+    _lock_profile(db, dataset_id, token, digest)
+    blueprint = db.get(Blueprint, payload.blueprint_id)
     return _save_run(db, dataset_id, blueprint, config, score_output, now)
+
+
+def _approval_hash(config: ApprovedConfiguration) -> str:
+    value = config.model_dump(mode="json", exclude={"cleaning", "warnings"})
+    value["evidence"].pop("approval_hash")
+    return canonical_hash("approval:1", value)
 
 
 def _save_run(
     db: Session, dataset_id: str, blueprint: Blueprint, config: ApprovedConfiguration,
-    score_output: dict, now: datetime,
+    score_output: dict, now: datetime, *, source_columns: list[dict] | None = None,
 ) -> QualityReportResponse:
     run_id = str(uuid.uuid4())
     db_run = QualityRun(
@@ -388,23 +518,22 @@ def _save_run(
         dimension_scores_json=json.dumps([d.model_dump(mode="json") for d in score_output["dimensions"]]),
         column_diagnostics_json=json.dumps([c.model_dump(mode="json") for c in score_output["column_diagnostics"]]),
     )
-    db.add(db_run)
-    db.commit()
-    db.refresh(db_run)
+    try:
+        db.add(db_run)
+        db.flush()
+        summary = run_details(db_run, config.filename)
+        summary["health_status"] = score_output["health_status"]
+        summary["comparison_hash"] = comparison_hash(config, score_output["dimensions"],
+                                                   [column.model_dump() for column in score_output["column_diagnostics"]], source_columns)
+        db.add(RunDetails(**summary))
+        db.flush()
+        response = get_quality_run(dataset_id, run_id, db)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
-    return QualityReportResponse(
-        run_id=run_id,
-        dataset_id=dataset_id,
-        blueprint_id=blueprint.id,
-        overall_score=score_output["overall_score"],
-        health_status=score_output["health_status"],
-        dimensions=score_output["dimensions"],
-        column_diagnostics=score_output["column_diagnostics"],
-        provider_used=blueprint.provider_used,
-        model_used=blueprint.model_used,
-        created_at=now.isoformat(),
-        approved_config=config,
-    )
+    return response
 
 
 @app.get("/api/datasets/{dataset_id}/runs/{run_id}", response_model=QualityReportResponse)
@@ -422,22 +551,44 @@ def get_quality_run(
     provider_used = blueprint.provider_used if blueprint else "unknown"
     model_used = blueprint.model_used if blueprint else "unknown"
 
-    dimensions = [DimensionResult.model_validate(d) for d in json.loads(run.dimension_scores_json)]
-    column_diagnostics = [ColumnDiagnostic.model_validate(c) for c in json.loads(run.column_diagnostics_json)]
+    try:
+        dimensions = [DimensionResult.model_validate(d) for d in json.loads(run.dimension_scores_json)]
+        column_diagnostics = [ColumnDiagnostic.model_validate(c) for c in json.loads(run.column_diagnostics_json)]
+        config = ApprovedConfiguration.model_validate_json(run.approved_config_json) if run.approved_config_json else None
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(409, "Saved run evidence is unreadable. Create a new score.") from exc
 
+    detail = db.get(RunDetails, run_id)
+    summary = None
+    if detail:
+        try:
+            summary = RunSummary(
+                run_id=run.id, dataset_id=dataset_id, blueprint_id=run.blueprint_id,
+                created_at=run.created_at.replace(tzinfo=timezone.utc).isoformat(),
+                kind=detail.kind, filename=detail.filename, sheet=detail.sheet,
+                row_count=detail.row_count, col_count=detail.col_count, source_key=detail.source_key,
+                schema_hash=detail.schema_hash, comparison_hash=detail.comparison_hash,
+                source_run_id=detail.source_run_id, provisional=bool(detail.provisional) if detail.provisional is not None else None,
+                overall_score=run.overall_score, health_status=detail.health_status, provider_used=provider_used,
+                scoring_version=config.scoring_version if config else None, analytics_available=bool(detail.analytics_json),
+                dimensions=json.loads(detail.dimension_summary_json),
+            )
+        except ValueError:
+            # The optional summary can be unreadable while the original evidence remains valid.
+            summary = None
     return QualityReportResponse(
         run_id=run.id,
         dataset_id=run.dataset_id,
         blueprint_id=run.blueprint_id,
         overall_score=run.overall_score,
-        health_status=classify_health_status(run.overall_score),
+        health_status=summary.health_status if summary else classify_health_status(run.overall_score),
         dimensions=dimensions,
         column_diagnostics=column_diagnostics,
         provider_used=provider_used,
         model_used=model_used,
         created_at=run.created_at.replace(tzinfo=timezone.utc).isoformat(),
-        approved_config=ApprovedConfiguration.model_validate_json(run.approved_config_json)
-        if run.approved_config_json else None,
+        approved_config=config,
+        run_summary=summary,
     )
 
 
@@ -453,21 +604,36 @@ def _prepare_copy(
         raise HTTPException(404, "Dataset not found.")
     if not replay and config.selected_sheet != (dataset.selected_sheet or dataset.sheet_name):
         raise HTTPException(409, "The sheet changed. Score the current worksheet before cleaning.")
-    if not dataset.file_sha256 or _verify_file(dataset) != config.file_sha256:
+    if not dataset.file_sha256 or dataset.file_sha256 != config.file_sha256:
         raise HTTPException(409, "The upload no longer matches the approved score. Upload it again.")
+    reader = config.evidence.reader if config.evidence else None
+    detail = db.get(RunDetails, source_run_id)
+    if config.evidence is None and detail and detail.schema_hash is not None:
+        raise HTTPException(409, "The saved approval evidence is missing. Score the dataset again.")
+    if config.evidence and _approval_hash(config) != config.evidence.approval_hash:
+        raise HTTPException(409, "The saved approval no longer matches its fingerprint. Score the dataset again.")
+    if reader is None and Path(dataset.file_path).suffix.lower() not in {".csv", ".xlsx"}:
+        raise HTTPException(409, "The saved reader settings are missing. Score the dataset again.")
+    if not replay and config.evidence and _profile_token(db, dataset_id) != config.evidence.profile_id:
+        raise HTTPException(409, "The active profile changed. Score the current worksheet before cleaning.")
     # A saved download remains bound to the scored sheet even after a later sheet switch.
     profile = {"columns": [col.model_dump() for col in source.column_diagnostics]}
+    if config.evidence and (schema_hash(profile["columns"]) != config.evidence.schema_hash
+            or resolve_validity_checks(profile, config.rules) != config.evidence.resolved_validity_checks):
+        raise HTTPException(409, "The saved schema or validity checks no longer match the approval. Score the dataset again.")
     try:
-        df = load_dataset_for_scoring(
-            Path(dataset.file_path), config.selected_sheet, get_settings().MAX_UPLOAD_MB,
-        )
+        with _verified_copy(dataset) as (path, fingerprint):
+            if fingerprint != config.file_sha256:
+                raise HTTPException(409, "The source bytes no longer match the approved score.")
+            df = load_dataset_for_scoring(path, config.selected_sheet, get_settings().MAX_UPLOAD_MB,
+                                          reader=reader, legacy_index=reader is None)
         if list(df.columns) != [col.name for col in source.column_diagnostics]:
             raise HTTPException(409, "The columns no longer match this score. Score the dataset again.")
         cleaned, summary = clean_dataframe(df, profile, config, source.run_id, source.overall_score, actions)
     except ProfileError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
     except CleaningError as exc:
-        raise HTTPException(422, str(exc)) from exc
+        raise HTTPException(409 if replay else 422, str(exc)) from exc
     return cleaned, summary, config, profile
 
 
@@ -487,7 +653,11 @@ def clean_dataset(
     )
     config.cleaning = summary
     config.warnings = list(dict.fromkeys([*config.warnings, *profile["warnings"]]))
-    return _save_run(db, dataset_id, blueprint, config, result, datetime.now(timezone.utc))
+    dataset = db.get(Dataset, dataset_id)
+    token = config.evidence.profile_id if config.evidence else _profile_token(db, dataset_id)
+    _lock_profile(db, dataset_id, token, dataset.file_sha256)
+    blueprint = db.get(Blueprint, config.blueprint_id)
+    return _save_run(db, dataset_id, blueprint, config, result, datetime.now(timezone.utc), source_columns=source_profile["columns"])
 
 
 @app.get("/api/datasets/{dataset_id}/runs/{run_id}/download", response_class=Response)
@@ -498,10 +668,13 @@ def download_cleaned(dataset_id: str, run_id: str, db: Session = Depends(get_db)
     if not config or not config.cleaning:
         raise HTTPException(409, "Create a cleaned copy before downloading.")
     saved = config.cleaning
+    if config.evidence and _approval_hash(config) != config.evidence.approval_hash:
+        raise HTTPException(409, "The saved approval no longer matches its fingerprint. Run cleaning again.")
     cleaned, summary, source, _ = _prepare_copy(db, dataset_id, saved.source_run_id, saved.changes, replay=True)
-    if summary != saved or config.file_sha256 != source.file_sha256 or config.selected_sheet != source.selected_sheet:
+    if summary != saved or config.model_dump(exclude={"cleaning", "warnings"}) != source.model_dump(exclude={"cleaning", "warnings"}):
         raise HTTPException(409, "This copy could not be reproduced. Run cleaning again.")
-    content, mime = export_cleaned(cleaned, config.selected_sheet)
+    content, mime = export_cleaned(cleaned, source.selected_sheet,
+                                   cleaned_format=source.evidence.reader.cleaned_format if source.evidence else None)
     return Response(content, media_type=mime, headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(saved.filename, safe='')}",
         "Cache-Control": "no-store",

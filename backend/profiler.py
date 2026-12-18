@@ -9,6 +9,8 @@ from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 import pandas as pd
+from backend.formats import FORMATS, UNICODE_WS_RE, ProfileError, header_base, make_reader, open_xls, read_new, validate_reader
+from backend.schemas import ReaderSpec
 
 MISSING_TOKENS = {"", "n/a", "na", "null", "none", "nan", "-"}
 BOOLEAN_TOKENS = {"true", "false", "yes", "no", "y", "n", "1", "0"}
@@ -19,7 +21,6 @@ DATE_HINT_RE = re.compile(
     r"\d{1,2}\s+[a-z]{3,9}\s+\d{2,4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{2,4}",
     re.IGNORECASE,
 )
-UNICODE_WS_RE = re.compile(r"[\u00a0\u200b\ufeff\u3000\u2000-\u200a\u202f\u205f]")
 INDEX_HEADER_ALLOWLIST = {
     "slno",
     "sno",
@@ -37,15 +38,6 @@ INDEX_HEADER_ALLOWLIST = {
 def strip_unicode_ws_series(series: pd.Series) -> pd.Series:
     """Normalize Unicode non-breaking/zero-width spaces and strip strings."""
     return series.astype(str).str.replace(UNICODE_WS_RE, " ", regex=True).str.strip()
-
-
-class ProfileError(Exception):
-    """Domain error raised when a dataset cannot be validated or profiled."""
-
-    def __init__(self, status_code: int, detail: str) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
 
 
 def is_missing_series(series: pd.Series) -> pd.Series:
@@ -89,15 +81,15 @@ def parse_datetime_series(series: pd.Series) -> pd.Series:
     return naive.where(naive.dt.year.between(1678, 2261)).astype("datetime64[ns]")
 
 
-def clean_column_names(columns: list[Any]) -> list[str]:
+def clean_column_names(columns: list[Any], *, reject_collisions: bool = False) -> list[str]:
     """Strip whitespace, replace unnamed headers, and deduplicate column names."""
     seen: dict[str, int] = {}
     cleaned: list[str] = []
     for idx, raw_col in enumerate(columns):
-        name = "" if raw_col is None else UNICODE_WS_RE.sub(" ", str(raw_col)).strip()
-        if not name or name.lower().startswith("unnamed:"):
-            name = f"Unnamed_{idx + 1}"
+        name = header_base(raw_col, idx)
         if name in seen:
+            if reject_collisions:
+                raise ProfileError(400, "Field names collide after header cleanup. Supply distinct names.")
             seen[name] += 1
             unique_name = f"{name}_{seen[name]}"
             while unique_name in seen:
@@ -122,10 +114,9 @@ def _check_workbook_size(file_path: Path) -> None:
 
 
 def inspect_excel_sheets(file_path: Path) -> list[dict[str, Any]]:
-    """Inspect all worksheets in an .xlsx file and return sheet dimensions/empty flags."""
+    """Inspect all workbook worksheets and return dimensions and empty flags."""
     try:
-        _check_workbook_size(file_path)
-        with pd.ExcelFile(file_path, engine="openpyxl") as excel_file:
+        with _open_workbook(file_path) as excel_file:
             sheets: list[dict[str, Any]] = []
             for name in excel_file.sheet_names:
                 sheet_df = excel_file.parse(sheet_name=name, dtype=object, keep_default_na=False)
@@ -186,14 +177,30 @@ def load_dataframe(
     file_path: Path,
     max_upload_mb: int = 50,
     sheet_name: str | None = None,
+    *, reader: ReaderSpec | None = None, legacy_index: bool = False,
 ) -> tuple[pd.DataFrame, str | None]:
-    """Load a .csv or .xlsx file into a Pandas DataFrame and normalize headers."""
+    """Load a supported local table into a DataFrame and normalize headers."""
+    df, spec = _load_table(file_path, max_upload_mb, sheet_name, reader, legacy_index=legacy_index)
+    return df, spec.selected_sheet
+
+
+def _open_workbook(file_path: Path):
+    if file_path.suffix.lower() == ".xls":
+        return open_xls(file_path)
+    _check_workbook_size(file_path)
+    return pd.ExcelFile(file_path, engine="openpyxl")
+
+
+def _load_table(file_path: Path, max_upload_mb: int, sheet_name: str | None, reader: ReaderSpec | None, *, legacy_index: bool = False):
     if not file_path.exists():
         raise ProfileError(404, "Uploaded dataset file not found on disk.")
 
     ext = file_path.suffix.lower()
-    if ext not in {".csv", ".xlsx"}:
-        raise ProfileError(400, "Unsupported file format. Only .csv and .xlsx files are accepted.")
+    if ext not in FORMATS:
+        raise ProfileError(400, "Unsupported file format. Choose CSV, XLSX, XLS, TXT, JSON, XML or Parquet.")
+    name = FORMATS[ext].name
+    if reader is not None:
+        validate_reader(reader, name, sheet_name)
 
     size_bytes = file_path.stat().st_size
     if size_bytes == 0:
@@ -205,30 +212,28 @@ def load_dataframe(
     df: pd.DataFrame | None = None
 
     if ext == ".csv":
-        last_error: Exception | None = None
-        for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+        for encoding in ((reader.encoding,) if reader else ("utf-8-sig", "utf-8", "latin-1")):
             try:
                 # Text keys such as 001 and 1 must stay distinct. Use the same
                 # explicit missing-value vocabulary as the scoring engine.
                 df = pd.read_csv(file_path, encoding=encoding, dtype=str, keep_default_na=False)
                 break
-            except UnicodeDecodeError as exc:
-                last_error = exc
+            except UnicodeDecodeError:
                 continue
             except pd.errors.EmptyDataError as exc:
                 raise ProfileError(400, "The uploaded CSV file contains no columns or rows.") from exc
             except Exception as exc:
                 raise ProfileError(400, "Could not parse CSV. Check delimiters, quoting and column counts.") from exc
         if df is None:
-            raise ProfileError(400, f"Could not decode CSV file with supported encodings: {last_error}")
-    else:
-        _check_workbook_size(file_path)
+            raise ProfileError(400, "Could not decode CSV. Save the file using a supported text encoding.")
+        spec = make_reader(name, encoding=encoding, delimiter=",")
+    elif FORMATS[ext].workbook:
         try:
-            with pd.ExcelFile(file_path, engine="openpyxl") as excel_file:
+            with _open_workbook(file_path) as excel_file:
                 sheet_names = list(excel_file.sheet_names)
                 if sheet_name is not None:
                     if sheet_name not in sheet_names:
-                        raise ProfileError(404, f"Worksheet '{sheet_name}' not found in workbook.")
+                        raise ProfileError(404, "Worksheet not found in workbook. Choose an available sheet.")
                     candidate_df = excel_file.parse(sheet_name=sheet_name, dtype=object, keep_default_na=False)
                     if candidate_df.empty or len(candidate_df.columns) == 0:
                         raise ProfileError(400, f"Worksheet '{sheet_name}' is empty.")
@@ -248,14 +253,17 @@ def load_dataframe(
 
         if df is None:
             raise ProfileError(400, "The uploaded Excel workbook contains no non-empty worksheets.")
+        spec = make_reader(name, selected_sheet)
+    else:
+        df, spec = read_new(file_path, name, reader)
 
     if len(df.columns) == 0:
         raise ProfileError(400, "The uploaded dataset has no columns.")
     if df.empty:
         raise ProfileError(400, "The uploaded dataset has headers but no data rows.")
 
-    df.columns = clean_column_names(list(df.columns))
-    return df, selected_sheet
+    df.columns = clean_column_names(list(df.columns), reject_collisions=name in {"json", "xml", "parquet"})
+    return (df if legacy_index else df.reset_index(drop=True)), spec
 
 
 def to_json_safe(val: Any) -> Any:
@@ -408,14 +416,22 @@ def profile_file(
     max_upload_mb: int = 50,
     sheet_name: str | None = None,
     available_sheets: list[dict[str, Any]] | None = None,
+    *, reader: ReaderSpec | None = None,
 ) -> dict[str, Any]:
-    """Load and profile a dataset file (optionally targeting a specific .xlsx sheet)."""
-    df, selected_sheet = load_dataframe(file_path, max_upload_mb=max_upload_mb, sheet_name=sheet_name)
-    if not available_sheets and file_path.suffix.lower() == ".xlsx":
+    """Load and profile a dataset file, optionally targeting a workbook sheet."""
+    df, spec = _load_table(file_path, max_upload_mb, sheet_name, reader)
+    if not available_sheets and FORMATS[file_path.suffix.lower()].workbook:
         available_sheets = inspect_excel_sheets(file_path)
-    return profile_dataframe(
+    profile = profile_dataframe(
         df,
         filename=filename,
-        sheet_name=selected_sheet,
+        sheet_name=spec.selected_sheet,
         available_sheets=available_sheets,
     )
+    profile["reader"] = spec
+    if spec.format == "xls":
+        for row in profile["preview_rows"]:
+            for key, value in row.items():
+                if type(value) is int and abs(value) > 2**53 - 1:
+                    row[key] = str(value)
+    return profile

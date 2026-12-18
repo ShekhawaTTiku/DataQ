@@ -49,6 +49,43 @@ export interface SheetInfo {
   is_empty: boolean;
 }
 
+export type FileFormat = "csv" | "xlsx" | "xls" | "txt" | "json" | "xml" | "parquet";
+export interface ReaderSpec {
+  format: FileFormat;
+  reader_version: "1";
+  encoding: string | null;
+  delimiter: string | null;
+  selected_sheet: string | null;
+  cleaned_format: "csv" | "xlsx";
+}
+export interface ColumnIdentity {
+  name: string;
+  inferred_type: InferredType;
+}
+export interface TemplateRef {
+  template_id: string;
+  version: number;
+  name: string;
+  content_hash: string;
+}
+export interface RuleOrigin {
+  id: string;
+  origin: "planner" | "local" | "custom" | "template";
+  editable: boolean;
+  source_rule_id: string | null;
+  original_origin: "planner" | "local" | "custom" | null;
+}
+export interface ApprovalEvidence {
+  profile_id: string;
+  schema_hash: string;
+  reader: ReaderSpec;
+  template: TemplateRef | null;
+  parent_blueprint_id: string | null;
+  origins: RuleOrigin[];
+  resolved_validity_checks: ValidityRule[];
+  approval_hash: string;
+}
+
 export interface DatasetUploadResponse {
   dataset_id: string;
   filename: string;
@@ -61,6 +98,10 @@ export interface DatasetUploadResponse {
   overall_null_percentage: number;
   columns: ColumnProfile[];
   preview_rows: Record<string, unknown>[];
+  profile_id?: string | null;
+  schema_hash?: string | null;
+  reader?: ReaderSpec | null;
+  analytics_available?: boolean;
 }
 
 export interface ContextQuestionnaire {
@@ -128,7 +169,7 @@ export interface SuggestedRules {
 export interface BlueprintResponse {
   blueprint_id: string;
   dataset_id: string;
-  provider_used: "gemini" | "groq" | "default_fallback";
+  provider_used: "gemini" | "groq" | "default_fallback" | "template";
   model_used: string;
   fallback_triggered: boolean;
   fallback_reason: string | null;
@@ -136,6 +177,10 @@ export interface BlueprintResponse {
   overall_strategy: string;
   dimension_rationales: DimensionRationales;
   suggested_rules: SuggestedRules;
+  profile_id?: string | null;
+  template?: TemplateRef | null;
+  parent_blueprint_id?: string | null;
+  origins?: RuleOrigin[];
 }
 
 export interface ScoreRequest {
@@ -217,5 +262,132 @@ export interface QualityReportResponse {
     scoring_version: string;
     warnings: string[];
     cleaning?: CleaningSummary | null;
+    evidence?: ApprovalEvidence | null;
   }) | null;
+  run_summary?: RunSummary | null;
+}
+
+export interface DimensionSummary {
+  dimension: DimensionKey;
+  status: "evaluated" | "not_applicable" | "unknown";
+  score: number | null;
+  effective_weight: number | null;
+}
+export interface RunSummary {
+  run_id: string;
+  dataset_id: string;
+  blueprint_id: string;
+  created_at: string;
+  kind: "original" | "cleaned" | "legacy";
+  filename: string | null;
+  sheet: string | null;
+  row_count: number | null;
+  col_count: number | null;
+  source_key: string | null;
+  schema_hash: string | null;
+  comparison_hash: string | null;
+  template: TemplateRef | null;
+  source_run_id: string | null;
+  provisional: boolean | null;
+  overall_score: number;
+  health_status: QualityReportResponse["health_status"];
+  provider_used: string;
+  scoring_version: string | null;
+  analytics_available: boolean;
+  dimensions: DimensionSummary[];
+}
+export interface HistogramBin { low: number; high: number; count: number; right_closed: boolean }
+export interface OutlierPoint { value: number; count: number }
+export interface MethodResult {
+  status: "evaluated" | "insufficient" | "constant" | "overflow";
+  multiplier: number;
+  lower: number | null;
+  upper: number | null;
+  below: number | null;
+  above: number | null;
+  count: number | null;
+  percentage: number | null;
+}
+export interface NumericSummary {
+  name: string;
+  n: number;
+  missing_count: number;
+  invalid_count: number;
+  min: number | null;
+  max: number | null;
+  mean: number | null;
+  median: number | null;
+  variance: number | null;
+  std_dev: number | null;
+  range: number | null;
+  skewness: number | null;
+  excess_kurtosis: number | null;
+  p05: number | null;
+  p25: number | null;
+  p50: number | null;
+  p75: number | null;
+  p90: number | null;
+  p95: number | null;
+  iqr: number | null;
+  modes: number[];
+  mode_count: number;
+  mode_frequency: number;
+  modes_truncated: boolean;
+  bins: HistogramBin[];
+  z_score: MethodResult;
+  iqr_method: MethodResult;
+  zero_iqr: boolean;
+  whisker_low: number | null;
+  whisker_high: number | null;
+  outliers: OutlierPoint[];
+  outliers_truncated: boolean;
+  union_count: number | null;
+  union_percentage: number | null;
+  intersection_count: number | null;
+  unavailable: Record<string, "empty" | "insufficient" | "constant" | "no_repeat" | "overflow">;
+}
+export interface AnalyticsSnapshot {
+  analytics_version: "1";
+  row_count: number;
+  columns: ColumnIdentity[];
+  numeric: NumericSummary[];
+  bands: { first_row: number; last_row: number }[];
+  missing_counts: number[][];
+}
+export interface AnalyticsPage extends AnalyticsSnapshot {
+  total_columns: number;
+  offset: number;
+  next_offset: number | null;
+}
+export interface RunPage { items: RunSummary[]; next_cursor: string | null }
+export interface TrendPage extends RunPage {
+  group_by: "source" | "schema" | "template";
+  group_key: string;
+  kind: "original" | "cleaned";
+  mixed_configuration: boolean;
+  unknown_configuration: boolean;
+}
+export interface TemplateSummary extends TemplateRef {
+  created_at: string;
+  schema_hash: string;
+  scoring_version: string;
+}
+export interface TemplateDetail extends TemplateSummary {
+  columns: ColumnIdentity[];
+  questionnaire: ContextQuestionnaire;
+  weights: DimensionWeights;
+  rules: SuggestedRules;
+  origins: RuleOrigin[];
+}
+export interface TemplatePage { items: TemplateSummary[]; next_cursor: string | null }
+export interface TemplateMatch {
+  template: TemplateDetail;
+  profile_id: string;
+  missing_columns: string[];
+  required_missing: string[];
+  extra_columns: string[];
+  type_changes: { name: string; expected: string; actual: string }[];
+  affected_rule_ids: string[];
+  affected_context_fields: string[];
+  can_apply: boolean;
 }

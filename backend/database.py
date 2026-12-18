@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Generator
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from backend.config import get_settings
@@ -70,11 +70,91 @@ class QualityRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now, nullable=False)
 
 
+class DatasetAnalysis(Base):
+    __tablename__ = "dataset_analysis"
+    dataset_id: Mapped[str] = mapped_column(Text, ForeignKey("datasets.id"), primary_key=True)
+    profile_id: Mapped[str] = mapped_column(Text, unique=True)
+    schema_hash: Mapped[str] = mapped_column(Text)
+    reader_json: Mapped[str] = mapped_column(Text)
+    analytics_json: Mapped[str] = mapped_column(Text, default="null")
+
+
+class BlueprintTemplate(Base):
+    __tablename__ = "blueprint_templates"
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    name_key: Mapped[str] = mapped_column(Text, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class BlueprintTemplateVersion(Base):
+    __tablename__ = "blueprint_template_versions"
+    __table_args__ = (CheckConstraint("version >= 1"),)
+    template_id: Mapped[str] = mapped_column(Text, ForeignKey("blueprint_templates.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    context_json: Mapped[str] = mapped_column(Text)
+    weights_json: Mapped[str] = mapped_column(Text)
+    rules_json: Mapped[str] = mapped_column(Text)
+    origins_json: Mapped[str] = mapped_column(Text)
+    columns_json: Mapped[str] = mapped_column(Text)
+    schema_hash: Mapped[str] = mapped_column(Text)
+    scoring_version: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(Text)
+
+
+class BlueprintDetails(Base):
+    __tablename__ = "blueprint_details"
+    __table_args__ = (
+        ForeignKeyConstraint(["template_id", "template_version"], ["blueprint_template_versions.template_id", "blueprint_template_versions.version"]),
+        CheckConstraint("(template_id IS NULL) = (template_version IS NULL)"),
+    )
+    blueprint_id: Mapped[str] = mapped_column(Text, ForeignKey("blueprints.id"), primary_key=True)
+    profile_id: Mapped[str] = mapped_column(Text)
+    schema_hash: Mapped[str] = mapped_column(Text)
+    parent_blueprint_id: Mapped[str | None] = mapped_column(Text, ForeignKey("blueprints.id"))
+    template_id: Mapped[str | None] = mapped_column(Text)
+    template_version: Mapped[int | None] = mapped_column(Integer)
+    origins_json: Mapped[str] = mapped_column(Text)
+    revision_hash: Mapped[str] = mapped_column(Text)
+
+
+class RunDetails(Base):
+    __tablename__ = "run_details"
+    __table_args__ = (
+        CheckConstraint("kind IN ('original','cleaned','legacy')"),
+        ForeignKeyConstraint(["template_id", "template_version"], ["blueprint_template_versions.template_id", "blueprint_template_versions.version"]),
+        CheckConstraint("(template_id IS NULL) = (template_version IS NULL)"),
+    )
+    run_id: Mapped[str] = mapped_column(Text, ForeignKey("quality_runs.id"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(Text)
+    filename: Mapped[str | None] = mapped_column(Text)
+    sheet: Mapped[str | None] = mapped_column(Text)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    col_count: Mapped[int | None] = mapped_column(Integer)
+    source_key: Mapped[str | None] = mapped_column(Text)
+    schema_hash: Mapped[str | None] = mapped_column(Text)
+    comparison_hash: Mapped[str | None] = mapped_column(Text)
+    template_id: Mapped[str | None] = mapped_column(Text)
+    template_version: Mapped[int | None] = mapped_column(Integer)
+    source_run_id: Mapped[str | None] = mapped_column(Text)
+    provisional: Mapped[int | None] = mapped_column(Integer)
+    health_status: Mapped[str] = mapped_column(Text)
+    dimension_summary_json: Mapped[str] = mapped_column(Text)
+    analytics_json: Mapped[str | None] = mapped_column(Text)
+
+
 _settings = get_settings()
 _db_url = _settings.get_database_url()
 _connect_args = {"check_same_thread": False} if _db_url.startswith("sqlite") else {}
 
 engine = create_engine(_db_url, connect_args=_connect_args, future=True)
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine, "connect")
+    def _enable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys = ON")
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, class_=Session)
 
 
@@ -101,6 +181,18 @@ def init_db() -> None:
                     "WHERE selected_sheet IS NULL AND sheet_name IS NOT NULL"
                 )
             )
+            for table, columns in (
+                ("run_details", "created_at,run_id"),
+                ("run_details", "kind,created_at,run_id"),
+                ("run_details", "source_key,kind,created_at,run_id"),
+                ("run_details", "schema_hash,kind,created_at,run_id"),
+                ("run_details", "template_id,template_version,kind,created_at,run_id"),
+                ("quality_runs", "dataset_id,created_at,id"),
+            ):
+                name = "ix_" + table + "_" + columns.replace(",", "_")
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})"))
+        from backend.storage import backfill_runs
+        backfill_runs(engine)
 
 
 def get_db() -> Generator[Session, None, None]:

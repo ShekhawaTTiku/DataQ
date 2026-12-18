@@ -48,7 +48,7 @@ for (const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,56
   test.describe("Redline at " + width, () => {
     test.use({viewport:{width,height}, reducedMotion:"reduce", hasTouch: width < 500, isMobile: width < 500});
     test("keeps each step usable and renders only the approved controls and marks", async ({page}) => {
-      const monitor = attachRuntimeMonitors(page);
+      const monitor = attachRuntimeMonitors(page, {allow4xx: true});
       const groups = new Set<string>();
       const inspect = (label:string) => check(page,label,groups);
       const b = (name: string | RegExp) => page.getByRole("button",{name,exact:typeof name === "string"});
@@ -60,8 +60,12 @@ for (const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,56
       await b("Help").click();
       await inspect("Help");
       await b("Close help").click();
+      await page.locator("input[type=file]").setInputFiles({name:"wrong.bin",mimeType:"application/octet-stream",buffer:Buffer.from("invalid")});
+      await expect(page.getByRole("alert")).toContainText("Unsupported file format");
+      const rejected = page.waitForResponse(r => r.url().endsWith("/datasets/upload"));
       await page.locator("input[type=file]").setInputFiles({name:"wrong.txt",mimeType:"text/plain",buffer:Buffer.from("invalid")});
-      await expect(page.getByRole("alert")).toBeVisible();
+      expect((await rejected).status()).toBe(400);
+      await expect(page.getByRole("alert")).toContainText("TXT must have");
       await inspect("Error");
       await b(/Sales orders/).click();
       await b(/Continue to context/).waitFor();

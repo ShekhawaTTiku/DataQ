@@ -75,15 +75,15 @@ export default function UploadStep({
   useEffect(() => {
     setShowPreview(false);
     setLocalError(null);
-  }, [dataset?.dataset_id, activeSheetName]);
+  }, [dataset?.dataset_id, dataset?.profile_id, activeSheetName]);
 
   const busy = isUploading || isSwitchingSheet;
   const validateAndUpload = (file: File) => {
     if (busy) return;
     setLocalError(null);
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
-      setLocalError("Unsupported file format. Choose a CSV or Excel (.xlsx) file.");
+    if (!/\.(csv|xlsx|xls|txt|json|xml|parquet)$/.test(lower)) {
+      setLocalError("Unsupported file format. Choose CSV, XLSX, XLS, TXT, JSON, XML or Parquet.");
       return;
     }
     if (file.size > MAX_MIB * 1024 * 1024) {
@@ -101,8 +101,8 @@ export default function UploadStep({
       ref={inputRef}
       type="file"
       hidden
-      accept=".csv,.xlsx"
-      aria-label="Choose a CSV or Excel file"
+      accept=".csv,.xlsx,.xls,.txt,.json,.xml,.parquet"
+      aria-label="Choose a dataset file"
       disabled={busy}
       onChange={(event) => {
         const file = event.currentTarget.files?.[0];
@@ -149,7 +149,7 @@ export default function UploadStep({
               </Button>
               {!busy && !isDragging && <span className="drop-hint detail">or drop a file anywhere on this sheet</span>}
             </div>
-            <p className="detail" id="file-formats">CSV or Excel (.xlsx), up to {MAX_MIB} MiB. Rows never leave this computer.</p>
+            <p className="detail" id="file-formats">CSV, Excel (XLSX, XLS), TXT, JSON, XML or Parquet, up to {MAX_MIB} MiB. Rows never leave this computer.</p>
           </div>
           {busy && file ? <div className="incoming flow">
             <FileContext name={file.name} size={file.size}/>
@@ -217,9 +217,9 @@ export default function UploadStep({
       </div>}
       <section aria-busy={busy} aria-label="File summary">
         <p className="detail">Spaces and blank cells count as missing. Missing percentages use all rows. Distinct percentages use only populated values.</p>
-        <ColumnLedger key={dataset.dataset_id + activeSheetName} columns={dataset.columns} />
+        <ColumnLedger key={dataset.profile_id ?? dataset.dataset_id + activeSheetName} columns={dataset.columns} />
       </section>
-      <Disclosure className="preview-disclosure" key={"preview-" + dataset.dataset_id + activeSheetName}
+      <Disclosure className="preview-disclosure" key={"preview-" + (dataset.profile_id ?? dataset.dataset_id + activeSheetName)}
         title={`${showPreview ? "Hide" : "Show"} data preview (${count(dataset.preview_rows.length, "row")})`}
         onToggle={event => setShowPreview(event.currentTarget.open)}>
         {showPreview && <DataPreview dataset={dataset}/>}

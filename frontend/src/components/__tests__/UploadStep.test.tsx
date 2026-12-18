@@ -50,6 +50,26 @@ const MOCK_DATASET: DatasetUploadResponse = {
 };
 
 describe("UploadStep", () => {
+  it.each(["csv", "xlsx", "xls", "txt", "json", "xml", "parquet"])("accepts the %s suffix case-insensitively", (suffix) => {
+    const onUpload = vi.fn();
+    render(<UploadStep dataset={null} error={null} onUpload={onUpload} onContinue={vi.fn()} isUploading={false}/>);
+    const picker = screen.getByLabelText("Choose a dataset file");
+    expect(picker).toHaveAttribute("accept", ".csv,.xlsx,.xls,.txt,.json,.xml,.parquet");
+    const file = new File(["synthetic"], `source.${suffix.toUpperCase()}`);
+    fireEvent.change(picker, {target: {files: [file]}});
+    expect(onUpload).toHaveBeenCalledWith(file);
+  });
+
+  it("rejects an unsupported final suffix and allows a valid retry", () => {
+    const onUpload = vi.fn();
+    render(<UploadStep dataset={null} error={null} onUpload={onUpload} onContinue={vi.fn()} isUploading={false}/>);
+    const picker = screen.getByLabelText("Choose a dataset file");
+    fireEvent.change(picker, {target: {files: [new File(["x"], "source.txt.bin")]}});
+    expect(screen.getByRole("alert")).toHaveTextContent("Unsupported file format");
+    expect(onUpload).not.toHaveBeenCalled();
+    fireEvent.change(picker, {target: {files: [new File(["id|value"], "source.txt")]}});
+    expect(onUpload).toHaveBeenCalledTimes(1);
+  });
   it("rejects a multiple drop, accepts a single retry and locks the target while busy", () => {
     const onUpload = vi.fn();
     const props = { dataset: null, error: null, onUpload, onContinue: vi.fn() };

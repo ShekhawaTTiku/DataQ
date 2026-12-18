@@ -30,6 +30,7 @@ from backend.schemas import (
     SuggestedRules,
     ValidityFormatEnum,
     ValidityRule,
+    ReaderSpec,
 )
 
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -656,9 +657,10 @@ def load_dataset_for_scoring(
     file_path: Path,
     selected_sheet: str | None = None,
     max_upload_mb: int = 50,
+    *, reader: ReaderSpec | None = None, legacy_index: bool = False,
 ) -> pd.DataFrame:
     """Load the exact stored dataset sheet (or CSV) for deterministic scoring."""
-    df, _ = load_dataframe(file_path, max_upload_mb=max_upload_mb, sheet_name=selected_sheet)
+    df, _ = load_dataframe(file_path, max_upload_mb=max_upload_mb, sheet_name=selected_sheet, reader=reader, legacy_index=legacy_index)
     return df
 
 

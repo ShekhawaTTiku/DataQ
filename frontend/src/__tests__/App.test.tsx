@@ -418,11 +418,13 @@ describe("App strict step locking and defaults", () => {
     );
   });
 
-  it("switches workbook sheets, locks stepper while switching, and resets downstream steps 2-4", async () => {
+  it.each(["xlsx", "xls"])("switches %s workbook sheets, locks stepper, and resets downstream steps 2-4", async (format) => {
     const user = userEvent.setup();
+    const newProfile = format === "xls";
     vi.mocked(api.uploadDataset).mockResolvedValueOnce({
       ...MOCK_UPLOAD,
-      filename: "Data Sample.xlsx",
+      filename: `Data Sample.${format}`,
+      profile_id: newProfile ? "profile-a" : undefined,
       sheet_name: "ZMM_PRPO_DATA",
       selected_sheet: "ZMM_PRPO_DATA",
       available_sheets: [
@@ -433,7 +435,8 @@ describe("App strict step locking and defaults", () => {
     });
     vi.mocked(api.selectDatasetSheet).mockResolvedValueOnce({
       ...MOCK_UPLOAD,
-      filename: "Data Sample.xlsx",
+      filename: `Data Sample.${format}`,
+      profile_id: newProfile ? "profile-b" : undefined,
       sheet_name: "Power Connection",
       selected_sheet: "Power Connection",
       row_count: 10,
@@ -471,7 +474,7 @@ describe("App strict step locking and defaults", () => {
     await waitFor(() => expect(api.fetchHealth).toHaveBeenCalled());
 
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-    const xlsxFile = new File(["xlsx-bytes"], "Data Sample.xlsx", {
+    const xlsxFile = new File(["workbook-bytes"], `Data Sample.${format}`, {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     });
     await user.upload(fileInput, xlsxFile);
@@ -485,14 +488,16 @@ describe("App strict step locking and defaults", () => {
     await user.click(screen.getByRole("button", { name: /Generate AI Scoring Blueprint/i }));
     await screen.findByText(/AI Scoring Blueprint Review/i);
     expect(screen.getByRole("button", { name: /Blueprint Review/i })).toBeEnabled();
+    if (newProfile) expect(api.generateBlueprint).toHaveBeenCalledWith("ds-1", expect.any(Object), true, "profile-a");
 
     // Go back to Step 1 and switch sheet -> resets Steps 2-4 and maxReachedStep back to 1
     await user.click(screen.getByRole("button", { name: /Upload & Profile/i }));
     await user.click(screen.getByRole("radio", { name: /Power Connection/i }));
 
-    await waitFor(() =>
-      expect(api.selectDatasetSheet).toHaveBeenCalledWith("ds-1", "Power Connection")
-    );
+    await waitFor(() => {
+      if (newProfile) expect(api.selectDatasetSheet).toHaveBeenCalledWith("ds-1", "Power Connection", "profile-a");
+      else expect(api.selectDatasetSheet).toHaveBeenCalledWith("ds-1", "Power Connection");
+    });
     expect(screen.getByRole("button", { name: /Dataset Context/i })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Blueprint Review/i })).toBeDisabled();
     expect(screen.queryByTestId("dataset-warnings")).not.toBeInTheDocument();

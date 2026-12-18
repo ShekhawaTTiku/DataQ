@@ -96,11 +96,17 @@ The diagram shows selected fields. [database.py](../backend/database.py) defines
 
 Startup creates missing tables and adds missing SQLite columns using schema inspection. Legacy runs remain readable with `approved_config = null`. Re-upload an old source or reselect its worksheet before new planning. The digest detects modified input bytes on scoring or reselection. Local storage is ordinary SQLite and files with no automatic purge. Use the [handover procedure](handover.md) for backups, retention and restore.
 
+V2 adds five tables without rebuilding the v1 tables. `dataset_analysis` stores one current profile identity, schema fingerprint and effective reader per dataset. An empty analytics snapshot is recorded as JSON null until the analytics phase. `blueprint_details` binds each new proposal to that profile and stores origin metadata. `run_details` stores the immutable summary linked to its saved run, including historical sheet, source identity and dimension results. The independently retained `blueprint_templates` and `blueprint_template_versions` tables reserve versioned defaults for the later template phase.
+
+Startup backfills missing run summaries in batches of 100 using insert-if-absent. Historical approval settings determine the sheet and source, and unknown legacy evidence remains null. Existing verified profiles acquire a profile identity on demand after verifying their bytes and ordered schema. Uploads, new profiles, blueprints and runs commit with their linked details. Short SQLite write transactions recheck the active profile identity and digest after parsing or planning. Retention removes dependent details before their parent records and restores a staged source if the transaction fails. Independent saved templates and their notes survive source deletion.
+
 ### Cleaned copies
 
 The score engine attaches aggregate suggestions to dimension issues. During cleaning a local callback receives each failing row mask directly from that engine. [cleaning.py](../backend/cleaning.py) applies the selected filters, counts overlaps once and deduplicates last. The server rebuilds the profile and stores a new `QualityRun` against the same dataset and blueprint. Its approval includes the source run ID, actions, removal counts, retained row position digest, filename and excluded checks. The scoring clock remains the original reference while the new run records its own creation time.
 
 Download reconstructs the table from the verified original upload and the saved actions. It checks the source digest, worksheet, original score and reproduced summary, including the retained row positions. The application keeps no second permanent raw file, row masks or cleaned preview in SQLite. The browser receives the table on download. Neither endpoint calls a planner. See [ADR-018](decisions.md#adr-018--clean-copies-from-verified-scores).
+
+The local format registry covers CSV, XLSX, XLS, TXT, JSON, XML and Parquet. All operations use the same normalized table and saved reader settings. Verified operations parse a temporary bounded copy of the bytes hashed during verification. XLS exports a values-only XLSX worksheet, while TXT, JSON, XML and Parquet export the retained flat table as UTF-8 BOM CSV. The original CSV and XLSX output conventions and scoring version remain the same.
 
 ## Processes
 

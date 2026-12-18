@@ -47,9 +47,11 @@ export async function uploadDataset(file: File): Promise<DatasetUploadResponse> 
 
 export async function selectDatasetSheet(
   datasetId: string,
-  sheetName: string
+  sheetName: string,
+  profileId?: string | null
 ): Promise<DatasetUploadResponse> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/select-sheet`, {
+  const query = profileId ? `?expected_profile_id=${encodeURIComponent(profileId)}` : "";
+  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/select-sheet${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sheet_name: sheetName }),
@@ -60,9 +62,12 @@ export async function selectDatasetSheet(
 export async function generateBlueprint(
   datasetId: string,
   questionnaire: ContextQuestionnaire,
-  useCloud = true
+  useCloud = true,
+  profileId?: string | null
 ): Promise<BlueprintResponse> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/blueprint${useCloud ? "" : "?use_cloud=false"}`, {
+  const query = new URLSearchParams({use_cloud: String(useCloud)});
+  if (profileId) query.set("expected_profile_id", profileId);
+  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/blueprint?${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(questionnaire),

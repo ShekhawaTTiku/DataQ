@@ -141,7 +141,9 @@ export default function App() {
     setScoreError(null);
     setIsSwitchingSheet(true);
     try {
-      const res = await selectDatasetSheet(dataset.dataset_id, sheetName);
+      const res = dataset.profile_id
+        ? await selectDatasetSheet(dataset.dataset_id, sheetName, dataset.profile_id)
+        : await selectDatasetSheet(dataset.dataset_id, sheetName);
       applyNewProfileState(res);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Failed to switch worksheet.");
@@ -177,7 +179,9 @@ export default function App() {
     setScoreError(null);
     setIsPlanning(true);
     try {
-      const res = cloudEnabled
+      const res = dataset.profile_id
+        ? await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire(), cloudEnabled, dataset.profile_id)
+        : cloudEnabled
         ? await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire())
         : await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire(), false);
       setPlannedContext(contextKey);

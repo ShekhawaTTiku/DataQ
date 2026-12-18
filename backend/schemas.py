@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import Annotated, Any, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 
 class ValidityFormatEnum(str, Enum):
@@ -153,6 +153,47 @@ class SelectSheetRequest(BaseModel):
     sheet_name: str = Field(min_length=1, max_length=255)
 
 
+class ReaderSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    format: Literal["csv", "xlsx", "xls", "txt", "json", "xml", "parquet"]
+    reader_version: Literal["1"]
+    encoding: str | None = None
+    delimiter: str | None = None
+    selected_sheet: str | None = None
+    cleaned_format: Literal["csv", "xlsx"]
+
+
+class ColumnIdentity(BaseModel):
+    name: str
+    inferred_type: Literal["numeric", "datetime", "boolean", "categorical", "text"]
+
+
+class TemplateRef(BaseModel):
+    template_id: str
+    version: int = Field(ge=1)
+    name: str
+    content_hash: str
+
+
+class RuleOrigin(BaseModel):
+    id: str
+    origin: Literal["planner", "local", "custom", "template"]
+    editable: bool
+    source_rule_id: str | None = None
+    original_origin: Literal["planner", "local", "custom"] | None = None
+
+
+class ApprovalEvidence(BaseModel):
+    profile_id: str
+    schema_hash: str
+    reader: ReaderSpec
+    template: TemplateRef | None = None
+    parent_blueprint_id: str | None = None
+    origins: list[RuleOrigin]
+    resolved_validity_checks: list[ValidityRule]
+    approval_hash: str
+
+
 class DatasetUploadResponse(BaseModel):
     dataset_id: str
     filename: str
@@ -165,6 +206,10 @@ class DatasetUploadResponse(BaseModel):
     overall_null_percentage: float
     columns: list[ColumnProfile]
     preview_rows: list[dict[str, Any]]
+    profile_id: str | None = None
+    schema_hash: str | None = None
+    reader: ReaderSpec | None = None
+    analytics_available: bool = False
 
 
 class ContextQuestionnaire(BaseModel):
@@ -192,7 +237,7 @@ class ContextQuestionnaire(BaseModel):
 class BlueprintResponse(BaseModel):
     blueprint_id: str
     dataset_id: str
-    provider_used: Literal["gemini", "groq", "default_fallback"]
+    provider_used: Literal["gemini", "groq", "default_fallback", "template"]
     model_used: str
     fallback_triggered: bool
     fallback_reason: Optional[str] = None
@@ -200,6 +245,10 @@ class BlueprintResponse(BaseModel):
     overall_strategy: str
     dimension_rationales: DimensionRationales
     suggested_rules: SuggestedRules
+    profile_id: str | None = None
+    template: TemplateRef | None = None
+    parent_blueprint_id: str | None = None
+    origins: list[RuleOrigin] = Field(default_factory=list)
 
 
 class ScoreRequest(BaseModel):
@@ -213,6 +262,39 @@ class ScoreRequest(BaseModel):
         if abs(sum(self.weights.model_dump().values()) - 100.0) > 1e-6:
             raise ValueError("Weights must total 100%. Normalize the weights before scoring.")
         return self
+
+
+class ScoreInput(ScoreRequest):
+    """Strict HTTP wrapper while persisted v1 approvals keep their original models."""
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="before")
+    @classmethod
+    def strict_nested_fields(cls, value):
+        if not isinstance(value, dict):
+            return value
+        weights = value.get("weights")
+        if isinstance(weights, dict):
+            if set(weights) - set(DimensionWeights.model_fields) or any(type(v) not in (int, float) for v in weights.values()):
+                raise ValueError("Weights must contain only the six numeric dimension values.")
+        rules = value.get("rules")
+        if isinstance(rules, dict):
+            models = {"validity_checks": ValidityRule, "consistency_rules": ConsistencyRule, "accuracy_rules": AccuracyRule}
+            if set(rules) - models.keys():
+                raise ValueError("The rule groups are invalid.")
+            for field, model in models.items():
+                entries = rules.get(field)
+                if not isinstance(entries, list):
+                    continue
+                for rule in entries:
+                    if not isinstance(rule, dict):
+                        continue
+                    if set(rule) - set(model.model_fields) or ("enabled" in rule and type(rule["enabled"]) is not bool):
+                        raise ValueError("Rules must contain only the approved fields and Boolean switches.")
+                    for bound in ("min_val", "max_val"):
+                        if rule.get(bound) is not None and type(rule[bound]) not in (int, float):
+                            raise ValueError("Accuracy bounds must be finite numbers.")
+        return value
 
 
 class CleaningAction(BaseModel):
@@ -259,6 +341,7 @@ class ApprovedConfiguration(ScoreRequest):
     scoring_version: str
     warnings: list[str]
     cleaning: CleaningSummary | None = None
+    evidence: ApprovalEvidence | None = None
 
 
 class CleaningSuggestion(BaseModel):
@@ -303,6 +386,180 @@ class ColumnDiagnostic(BaseModel):
     issues: list[str] = Field(default_factory=list)
 
 
+Count = Annotated[int, Field(ge=0, strict=True)]
+Percentage = Annotated[FiniteFloat, Field(ge=0, le=100)]
+DimensionKey = Literal["completeness", "uniqueness", "validity", "timeliness", "consistency", "accuracy"]
+
+
+class DimensionSummary(BaseModel):
+    dimension: DimensionKey
+    status: Literal["evaluated", "not_applicable", "unknown"]
+    score: Percentage | None = None
+    effective_weight: Percentage | None = None
+
+
+class RunSummary(BaseModel):
+    run_id: str
+    dataset_id: str
+    blueprint_id: str
+    created_at: str
+    kind: Literal["original", "cleaned", "legacy"]
+    filename: str | None = None
+    sheet: str | None = None
+    row_count: Count | None = None
+    col_count: Count | None = None
+    source_key: str | None = None
+    schema_hash: str | None = None
+    comparison_hash: str | None = None
+    template: TemplateRef | None = None
+    source_run_id: str | None = None
+    provisional: bool | None = None
+    overall_score: Percentage
+    health_status: Literal["Excellent", "Good", "Needs Attention", "Critical"]
+    provider_used: str
+    scoring_version: str | None = None
+    analytics_available: bool = False
+    dimensions: list[DimensionSummary]
+
+
+class HistogramBin(BaseModel):
+    low: FiniteFloat
+    high: FiniteFloat
+    count: Count
+    right_closed: bool
+
+
+class OutlierPoint(BaseModel):
+    value: FiniteFloat
+    count: Count
+
+
+class MethodResult(BaseModel):
+    status: Literal["evaluated", "insufficient", "constant", "overflow"]
+    multiplier: FiniteFloat
+    lower: FiniteFloat | None = None
+    upper: FiniteFloat | None = None
+    below: Count | None = None
+    above: Count | None = None
+    count: Count | None = None
+    percentage: Percentage | None = None
+
+
+class NumericSummary(BaseModel):
+    name: str
+    n: Count
+    missing_count: Count
+    invalid_count: Count
+    min: FiniteFloat | None = None
+    max: FiniteFloat | None = None
+    mean: FiniteFloat | None = None
+    median: FiniteFloat | None = None
+    variance: FiniteFloat | None = None
+    std_dev: FiniteFloat | None = None
+    range: FiniteFloat | None = None
+    skewness: FiniteFloat | None = None
+    excess_kurtosis: FiniteFloat | None = None
+    p05: FiniteFloat | None = None
+    p25: FiniteFloat | None = None
+    p50: FiniteFloat | None = None
+    p75: FiniteFloat | None = None
+    p90: FiniteFloat | None = None
+    p95: FiniteFloat | None = None
+    iqr: FiniteFloat | None = None
+    modes: list[FiniteFloat]
+    mode_count: Count
+    mode_frequency: Count
+    modes_truncated: bool
+    bins: list[HistogramBin]
+    z_score: MethodResult
+    iqr_method: MethodResult
+    zero_iqr: bool
+    whisker_low: FiniteFloat | None = None
+    whisker_high: FiniteFloat | None = None
+    outliers: list[OutlierPoint]
+    outliers_truncated: bool
+    union_count: Count | None = None
+    union_percentage: Percentage | None = None
+    intersection_count: Count | None = None
+    unavailable: dict[str, Literal["empty", "insufficient", "constant", "no_repeat", "overflow"]]
+
+
+class RowBand(BaseModel):
+    first_row: int = Field(ge=1)
+    last_row: int = Field(ge=1)
+
+
+class AnalyticsSnapshot(BaseModel):
+    analytics_version: Literal["1"]
+    row_count: Count
+    columns: list[ColumnIdentity]
+    numeric: list[NumericSummary]
+    bands: list[RowBand]
+    missing_counts: list[list[Count]]
+
+    @model_validator(mode="after")
+    def matrix_dimensions(self):
+        if len(self.missing_counts) != len(self.columns) or any(len(row) != len(self.bands) for row in self.missing_counts):
+            raise ValueError("Missing matrix dimensions must match columns and bands.")
+        return self
+
+
+class AnalyticsPage(AnalyticsSnapshot):
+    total_columns: Count
+    offset: Count
+    next_offset: Count | None = None
+
+
+class RunPage(BaseModel):
+    items: list[RunSummary]
+    next_cursor: str | None = None
+
+
+class TrendPage(RunPage):
+    group_by: Literal["source", "schema", "template"]
+    group_key: str
+    kind: Literal["original", "cleaned"]
+    mixed_configuration: bool
+    unknown_configuration: bool
+
+
+class TemplateSummary(TemplateRef):
+    created_at: str
+    schema_hash: str
+    scoring_version: str
+
+
+class TemplateDetail(TemplateSummary):
+    columns: list[ColumnIdentity]
+    questionnaire: ContextQuestionnaire
+    weights: DimensionWeights
+    rules: SuggestedRules
+    origins: list[RuleOrigin]
+
+
+class TemplatePage(BaseModel):
+    items: list[TemplateSummary]
+    next_cursor: str | None = None
+
+
+class TypeChange(BaseModel):
+    name: str
+    expected: str
+    actual: str
+
+
+class TemplateMatch(BaseModel):
+    template: TemplateDetail
+    profile_id: str
+    missing_columns: list[str]
+    required_missing: list[str]
+    extra_columns: list[str]
+    type_changes: list[TypeChange]
+    affected_rule_ids: list[str]
+    affected_context_fields: list[str]
+    can_apply: bool
+
+
 class QualityReportResponse(BaseModel):
     run_id: str
     dataset_id: str
@@ -315,3 +572,4 @@ class QualityReportResponse(BaseModel):
     model_used: str
     created_at: str
     approved_config: Optional[ApprovedConfiguration] = None
+    run_summary: RunSummary | None = None

@@ -97,6 +97,7 @@ export default function CleaningPanel({
               <Download aria-hidden="true" />Download cleaned dataset
             </Button>
             <span className="data detail">{copy.filename}</span>
+            {conversionNotice(cleaned)}
             {alert}
             <Button variant="secondary" disabled={busy} onClick={() => { setError(null); onCleaned(null); }}>Change fixes</Button>
             {onAdjust && <Button onClick={onAdjust} disabled={busy} aria-label="Adjust blueprint for the original dataset">Adjust blueprint</Button>}
@@ -228,10 +229,17 @@ export default function CleaningPanel({
             {fixes.some(f => f.canDrop && f.affected_rows > rowCount / 2) && " Column removal is suggested when more than half the values are missing."}
             {original.approved_config.selected_sheet && " Excel exports include only this sheet’s values."}
           </p>
+          {conversionNotice(original)}
         </div>
       </div>
     </section>
   );
+}
+
+function conversionNotice(report: QualityReportResponse) {
+  const reader = report.approved_config?.evidence?.reader;
+  if (!reader || reader.format === reader.cleaned_format) return null;
+  return <p className="detail">{reader.format.toUpperCase()} downloads as {reader.cleaned_format.toUpperCase()}. The download contains the retained table’s values{reader.cleaned_format === "csv" ? ", with nulls as empty fields" : " from this sheet only"}.</p>;
 }
 
 // Render the server's phrase verbatim, setting only known column names in Plex.
