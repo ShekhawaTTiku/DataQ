@@ -1,6 +1,7 @@
 """Local format registry and bounded readers for flat tables."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 import csv
@@ -272,7 +273,7 @@ def json_records(path: Path):
             raise ProfileError(400, "JSON has trailing content. Supply just one array.")
 
 
-def xml_records(path: Path):
+def xml_records(stream):
     from defusedxml.ElementTree import iterparse
 
     stack = []
@@ -282,7 +283,7 @@ def xml_records(path: Path):
     budget = Budget()
     previous = None
     # Namespace declarations are rejected even when unused.
-    for event, element in iterparse(path, events=("start", "end", "start-ns"),
+    for event, element in iterparse(stream, events=("start", "end", "start-ns"),
                                     forbid_dtd=True, forbid_entities=True, forbid_external=True):
         if previous is not None:
             ended, parent, depth = previous
@@ -433,9 +434,13 @@ def read_new(path: Path, name: str, reader: ReaderSpec | None):
         if name == "txt":
             return read_txt(path, reader)
         if name == "json":
-            return _records_dataframe(json_records(path)), make_reader(name, encoding="utf-8-sig")
+            # A schema or size error can interrupt iteration at a yield. Release
+            # the handle before Windows tries to unlink the staged upload.
+            with closing(json_records(path)) as records:
+                return _records_dataframe(records), make_reader(name, encoding="utf-8-sig")
         if name == "xml":
-            return _records_dataframe(xml_records(path)), make_reader(name)
+            with path.open("rb") as stream, closing(xml_records(stream)) as records:
+                return _records_dataframe(records), make_reader(name)
         return read_parquet(path), make_reader(name)
     except ProfileError:
         raise
