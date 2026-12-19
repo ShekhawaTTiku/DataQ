@@ -1,4 +1,8 @@
-# Release verification for DataGrade MVP v1.0.1
+# Release verification for DataQ
+
+## DataQ 2.0.0 · 19 December 2026
+
+All 31 Chromium tests ran and passed offline with one worker and zero retries. This included the private nine-sheet workbook, all five additional input formats, download replay, analytics, report exports, templates, history, trends and responsive accessibility checks. The wordmark uses a 1.5× Q at every tested width. See the [v2 verification record](v2_progress.md) for timing, failures corrected and workload results. The older sections below document the v1 baseline.
 
 ## Proof sheets verification on 14 December 2026
 
@@ -27,13 +31,13 @@ The four shared screenshots contain only the app and its bundled examples. The r
 
 The production build passed TypeScript and Vite checks. All five backend verification suites, 32 backend regression cases, 29 Vitest cases and eight offline Chrome journeys passed. The browser checks covered all nine workbook sheets and layouts at 1440×900, 1280×720 and 390×844. No live provider calls were made during this update.
 
-With local planning, [Sales orders](test-artifacts/datagrade-sales.png) and `order_id`, the original score was 96.89. Removing only rows with missing email addresses left 18 of 20 rows and scored 97.13. Applying all six fixes to the original retained 13 rows and scored 100.00. The downloaded `sales_orders_cleaned.csv` retained all seven headers, with no blank cells or duplicate keys. The mobile **Changes & download** control reached the change list and download. Product inventory scored 100.00 with `sku` and offered no fixes.
+With local planning, [Sales orders](test-artifacts/dataq-sales.png) and `order_id`, the original score was 96.89. Removing only rows with missing email addresses left 18 of 20 rows and scored 97.13. Applying all six fixes to the original retained 13 rows and scored 100.00. The downloaded `sales_orders_cleaned.csv` retained all seven headers, with no blank cells or duplicate keys. The mobile **Changes & download** control reached the change list and download. Product inventory scored 100.00 with `sku` and offered no fixes.
 
 The updated name and screenshots were checked across the eight existing report pages and twelve slides. The chart workbook, notes and editable tables were preserved.
 
-### DataGrade distribution check
+### DataQ distribution check
 
-A fresh extraction of `DataGrade-MVP-v1.zip` served the application, fonts, icon and API on loopback without credentials. Chrome completed the [cleaning and download](test-artifacts/datagrade-cleaned.png) workflow without console errors. For both CSV and a two-sheet XLSX fixture, dropping just the incomplete email column kept 20 rows and six columns and scored 97.55. All six row fixes kept 13 rows and seven columns and scored 100.00. Both downloaded tables matched their saved results. The workbook contained only the selected worksheet. Both original uploads and scores were unchanged.
+A fresh extraction of the original MVP v1 ZIP served the application, fonts, icon and API on loopback without credentials. Chrome completed the [cleaning and download](test-artifacts/dataq-cleaned.png) workflow without console errors. For both CSV and a two-sheet XLSX fixture, dropping just the incomplete email column kept 20 rows and six columns and scored 97.55. All six row fixes kept 13 rows and seven columns and scored 100.00. Both downloaded tables matched their saved results. The workbook contained only the selected worksheet. Both original uploads and scores were unchanged.
 
 An offline install from the locked npm dependencies produced byte-identical frontend assets and passed 29 tests. Four backend suites and 31 regression tests passed in the extracted copy. One suite and one regression test skipped because the private acceptance workbook is excluded.
 
@@ -105,7 +109,7 @@ The third case intentionally introduced 574,931 duplicate rows. Adding one byte 
 Run the ordinary commands in the [README](../README.md). The private workbook is required for the full matrix. Without it, four original suites, 20 regression tests and two browser tests can run. A skip means the private input is unavailable.
 
 ```powershell
-# From the DataGrade root directory
+# From the DataQ root directory
 py -3.11 -m backend.validate_mvp
 py -3.11 -m backend.benchmark
 ```
@@ -113,7 +117,7 @@ py -3.11 -m backend.benchmark
 The first command runs workbook validation if `datasets/Data Sample.xlsx` is present. The second reads the optional Kaggle ZIP if placed in `datasets/`. To exercise real providers, review the context in `backend/validate_mvp.py` first. The next commands use configured quotas and send the approved metadata fields and questionnaire answers only.
 
 ```powershell
-# From the DataGrade root directory
+# From the DataQ root directory
 py -3.11 -m backend.validate_mvp --live
 Set-Location -LiteralPath "frontend"
 $env:DQ_LIVE = "1"
