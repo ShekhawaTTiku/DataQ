@@ -33,3 +33,7 @@ frontend/.qa-browser-*/
 Thumbs.db
 .vscode/
 .idea/
+
+# Private acceptance and benchmark inputs
+datasets/Data Sample.xlsx
+datasets/hourly-energy-consumption-v3.zip
