@@ -1,5 +1,5 @@
 ---
-name: DataGrade
+name: DataQ
 description: 'Redline. Ledger ink on cool paper, red only where the data is wrong. Inspect, score and clean tables locally.'
 colors:
   ink: '#12281F'
@@ -135,7 +135,7 @@ components:
     textColor: '{colors.ink}'
 ---
 
-# DataGrade design system
+# DataQ design system
 
 ## Overview
 
@@ -143,7 +143,7 @@ components:
 
 Give each step one focal point. Upload demonstrates three findings in a fictional sheet. Context shows exactly what the selected planner receives. Blueprint lays out the configured weights. Dashboard pairs the returned score with a Point Strip and a ledger of findings.
 
-These rules govern the DataGrade interface. Use [PRODUCT.md](PRODUCT.md) for workflow and privacy constraints. Inspect tokens and states on the development-only `/__system` page, and validate CSS tokens against this specification with `npm --prefix frontend run design:lint`.
+These rules govern the DataQ interface. Use [PRODUCT.md](PRODUCT.md) for workflow and privacy constraints. Inspect tokens and states on the development-only `/__system` page, and validate CSS tokens against this specification with `npm --prefix frontend run design:lint`.
 
 ## Colors
 
@@ -177,7 +177,7 @@ Center a maximum 70rem of content within gutters of `clamp(16px, 4cqi, 48px)`. A
 | At least 64rem | Twelve columns. Upload splits 5 and 7. Context, fixes and changes split 4 and 8. Above 520px viewport height, pin the steps at the top and short rails 72px below it. |
 | 44rem to below 64rem | Eight columns. Stack the sections. Keep the example sheet, Point Strip labels and aligned tables. Put the fix count and submission after the list. |
 | Below 44rem | One column. Show all four step positions and the current label. Stack ledger rows with local labels. Hide the example sheet, sample field names and strip labels. Fold the three teaching sections into How it works. |
-| Below 23rem | Hide the visible wordmark, release the Help header and stack diagnostics and dimension values in one column. Fit the dashboard numeral with `min(21cqi, 10rem)`. |
+| Below 23rem | Hide the stack mark and keep the DataQ wordmark, release the Help header and stack diagnostics and dimension values in one column. Fit the dashboard numeral with `min(21cqi, 10rem)`. |
 
 **Action placement.** Profile and Context actions follow their fields in normal flow. On screens taller than 520px with an app width from 23rem to below 44rem, only the Blueprint and fixes action bars stick to the bottom. Release the Blueprint bar while an input has focus. Leave room for the bottom safe area. On wide layouts, release rails containing alerts below 740px height and the Context rail with its cloud ledger below 800px. Keep focused content clear of sticky elements.
 
@@ -189,7 +189,7 @@ Separate sections with space and 1px rules. Give ledgers a 2px ink top edge. Onl
 
 ## Shapes
 
-Use square sheets, 4px controls and an 8px dialog. Preserve the brand mark geometry in ink. Use six functional icons only. Upload and Download identify file transfers. Check indicates completion or confirms a state. ChevronRight signals disclosure. TriangleAlert identifies cautions. X closes Help.
+Use square sheets, 4px controls and an 8px dialog. Preserve the brand mark geometry in ink. Set the DataQ wordmark on one baseline with the Q at 1.5 times the size of Data. Use six functional icons only. Upload and Download identify file transfers. Check indicates completion or confirms a state. ChevronRight signals disclosure. TriangleAlert identifies cautions. X closes Help.
 
 ## Marks
 
@@ -248,3 +248,7 @@ Reduced motion renders the final state immediately, including View Transition sn
 - Don't add decorative loops, scroll effects, gradients, card grids, tracked labels, extra action variants or remote runtime assets.
 - Don't derive a grade, projected improvement, score delta or points lost in the browser. The editor changes configuration. The server owns effective weights and scoring.
 - Don't claim that the upload was verified or show a percentage for SHA-256 computation.
+
+## Local evidence and history
+
+Keep statistics collapsed after the profile and diagnostics. Use ink SVG marks, hatching for missing bands and neutral circles for candidates. Provide native selection, exact text and ledger access. Rule Studio applies a revision before approval. Template mode stays local. History preserves the wizard and offers read-only evidence with separate report and verified data downloads. Break trend lines at configuration changes and missing scores.

@@ -1,4 +1,4 @@
-# DataGrade
+# DataQ
 
 <!-- impeccable:product-schema 1 -->
 
@@ -8,11 +8,11 @@ web
 
 ## Users
 
-An analyst reviews one table at a time on a Windows machine. Someone evaluating DataGrade can use either built-in example without credentials. The same review must work in a mobile browser.
+An analyst reviews one table at a time on a Windows machine. Someone evaluating DataQ can use either built-in example without credentials. The same review must work in a mobile browser.
 
 ## Product Purpose
 
-Help the analyst judge whether a CSV or one sheet of an Excel workbook is fit for its intended use. Show the evidence behind the score and the cost, in lost records or fields, of cleaning a copy.
+Help the analyst judge whether a CSV, TXT, JSON, XML, Parquet file or Excel worksheet is fit for its intended use. Show the evidence behind the score and the cost, in lost records or fields, of cleaning a copy.
 
 ## Operating Context
 
@@ -24,6 +24,8 @@ The React wizard shares a FastAPI origin in the local demo. People move from fil
 - A local planner works offline. Optional cloud planning receives only the [allowed metadata and answers](docs/architecture.md#trust-boundary). The server always scores and cleans locally.
 - Keep raw cells behind an explicit preview. Preserve warning states, approval, navigation locks, explicit fix selection, retained counts and saved settings.
 - The browser renders server results. Avoid promises about the correctness of the original data or a guaranteed improvement from cleaning.
+
+Local statistics and outlier evidence support review. Rule Studio and saved templates require explicit approval. History preserves wizard drafts and offers comparison and report downloads from saved evidence.
 
 ## Evidence on Hand
 
