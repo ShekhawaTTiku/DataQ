@@ -428,6 +428,8 @@ def profile_file(
         sheet_name=spec.selected_sheet,
         available_sheets=available_sheets,
     )
+    from backend.analytics import snapshot
+    profile["analytics_json"] = snapshot(df, profile["columns"]).model_dump_json()
     profile["reader"] = spec
     if spec.format == "xls":
         for row in profile["preview_rows"]:

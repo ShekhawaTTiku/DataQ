@@ -1,3 +1,5 @@
+import {Histogram} from "../components/charts/Histogram";
+import "../components/analytics.css";
 import { useRef, useState } from "react";
 import { Button } from "../components/ui/Button";
 import { Alert, Dialog, Disclosure, Field, Flag, Ledger } from "../components/ui/Controls";
@@ -47,6 +49,10 @@ export default function System() {
         </div>
       </section>
       <section className="section flow">
+        <h2>Distribution evidence</h2>
+        <div className="analytics"><Histogram bins={[
+          {low:1,high:2,count:3,right_closed:false},{low:2,high:3,count:7,right_closed:true}
+        ]}/></div>
         <h2>Actions and controls</h2>
         <FileContext name="sales_orders.csv" rows={20} columns={7} />
         <div className="actions">

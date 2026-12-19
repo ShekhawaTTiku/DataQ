@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+from backend import analytics
+from backend.schemas import AnalyticsPage, AnalyticsSnapshot
+from fastapi import Query, Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -122,7 +124,7 @@ def _build_upload_response(dataset_id: str, filename: str, profile: dict, analys
         overall_null_percentage=profile["overall_null_percentage"],
         columns=[ColumnProfile.model_validate(c) for c in profile["columns"]],
         preview_rows=profile["preview_rows"],
-        profile_id=analysis.profile_id, schema_hash=analysis.schema_hash, reader=profile["reader"],
+        profile_id=analysis.profile_id, schema_hash=analysis.schema_hash, reader=profile["reader"], analytics_available=True,
     )
 
 
@@ -469,6 +471,16 @@ def score_dataset(
     if list(df.columns) != [column["name"] for column in profile["columns"]]:
         raise HTTPException(409, "The source columns no longer match this profile. Upload or reselect the file.")
 
+    raw = analysis.analytics_json
+    if not raw or raw == "null":
+        raw = analytics.snapshot(df, profile["columns"]).model_dump_json()
+    else:
+        try:
+            saved = AnalyticsSnapshot.model_validate_json(raw)
+            if saved.row_count != len(df) or [c.name for c in saved.columns] != list(df.columns):
+                raise ValueError()
+        except ValueError as exc:
+            raise HTTPException(409, "Invalid statistics. Reselect the sheet or upload again.") from exc
     now = datetime.now(timezone.utc)
     config = ApprovedConfiguration(
         **payload.model_dump(),
@@ -494,7 +506,8 @@ def score_dataset(
 
     _lock_profile(db, dataset_id, token, digest)
     blueprint = db.get(Blueprint, payload.blueprint_id)
-    return _save_run(db, dataset_id, blueprint, config, score_output, now)
+    db.get(DatasetAnalysis, dataset_id).analytics_json = raw
+    return _save_run(db, dataset_id, blueprint, config, score_output, now, analytics_json=raw)
 
 
 def _approval_hash(config: ApprovedConfiguration) -> str:
@@ -505,7 +518,7 @@ def _approval_hash(config: ApprovedConfiguration) -> str:
 
 def _save_run(
     db: Session, dataset_id: str, blueprint: Blueprint, config: ApprovedConfiguration,
-    score_output: dict, now: datetime, *, source_columns: list[dict] | None = None,
+    score_output: dict, now: datetime, *, analytics_json: str, source_columns: list[dict] | None = None,
 ) -> QualityReportResponse:
     run_id = str(uuid.uuid4())
     db_run = QualityRun(
@@ -522,6 +535,7 @@ def _save_run(
         db.add(db_run)
         db.flush()
         summary = run_details(db_run, config.filename)
+        summary["analytics_json"] = analytics_json
         summary["health_status"] = score_output["health_status"]
         summary["comparison_hash"] = comparison_hash(config, score_output["dimensions"],
                                                    [column.model_dump() for column in score_output["column_diagnostics"]], source_columns)
@@ -651,13 +665,14 @@ def clean_dataset(
         cleaned, profile, config.weights, config.rules, config.questionnaire,
         datetime.fromisoformat(config.reference_utc), validity_profile=source_profile,
     )
+    raw = analytics.snapshot(cleaned, profile["columns"]).model_dump_json()
     config.cleaning = summary
     config.warnings = list(dict.fromkeys([*config.warnings, *profile["warnings"]]))
     dataset = db.get(Dataset, dataset_id)
     token = config.evidence.profile_id if config.evidence else _profile_token(db, dataset_id)
     _lock_profile(db, dataset_id, token, dataset.file_sha256)
     blueprint = db.get(Blueprint, config.blueprint_id)
-    return _save_run(db, dataset_id, blueprint, config, result, datetime.now(timezone.utc), source_columns=source_profile["columns"])
+    return _save_run(db, dataset_id, blueprint, config, result, datetime.now(timezone.utc), analytics_json=raw, source_columns=source_profile["columns"])
 
 
 @app.get("/api/datasets/{dataset_id}/runs/{run_id}/download", response_class=Response)
@@ -680,6 +695,26 @@ def download_cleaned(dataset_id: str, run_id: str, db: Session = Depends(get_db)
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
     })
+
+
+@app.get("/api/datasets/{dataset_id}/analytics")
+def current_statistics(dataset_id: str, profile_id: str, offset: int = Query(0, ge=0),
+                       limit: int = Query(16, ge=1, le=64), db: Session = Depends(get_db)) -> AnalyticsPage:
+    item = db.get(DatasetAnalysis, dataset_id)
+    if not item:
+        raise HTTPException(404, "Profile not found.")
+    if item.profile_id != profile_id:
+        raise HTTPException(409, "The profile changed. Review the active worksheet.")
+    return analytics.page(item.analytics_json, offset, limit)
+
+
+@app.get("/api/datasets/{dataset_id}/runs/{run_id}/analytics")
+def saved_statistics(dataset_id: str, run_id: str, offset: int = Query(0, ge=0),
+                     limit: int = Query(16, ge=1, le=64), db: Session = Depends(get_db)) -> AnalyticsPage:
+    run = db.get(QualityRun, run_id)
+    if not run or run.dataset_id != dataset_id:
+        raise HTTPException(404, "Run not found.")
+    return analytics.page(getattr(db.get(RunDetails, run_id), "analytics_json", None), offset, limit)
 
 
 # === Single-Command Demo Mode: Optional Compiled Frontend Static Serving ===

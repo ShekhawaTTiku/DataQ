@@ -19,7 +19,9 @@ describe("Planner disclosure", () => {
     const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
     expect(rows.filter(r=>r.textContent?.endsWith("Sent")).map(r=>within(r).getByRole("rowheader").textContent))
       .toEqual(["Row and column counts","Column names and inferred types","Null and unique counts and percentages","Your context answers"]);
-    expect(rows.filter(r=>r.textContent?.endsWith("Never sent"))).toHaveLength(3);
+    expect(rows.filter(r=>r.textContent?.endsWith("Never sent"))).toHaveLength(4);
+    expect(body).not.toMatch(/"(analytics|numeric|bins|outliers|missing_counts|rules|templates|history)"/);
+    expect(screen.getByText(/Analytics, outliers/).closest("tr")).toHaveTextContent("Never sent");
   });
 
   it("describes the same dimensions as the scoring engine", () => {

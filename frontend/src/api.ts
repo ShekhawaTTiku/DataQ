@@ -87,7 +87,7 @@ export async function runQualityScore(
   return handleJsonResponse<QualityReportResponse>(res);
 }
 
-function runPath(report: QualityReportResponse) {
+export function runPath(report: Pick<QualityReportResponse,"dataset_id"|"run_id">) {
   return `/api/datasets/${encodeURIComponent(report.dataset_id)}/runs/${encodeURIComponent(report.run_id)}`;
 }
 
@@ -102,13 +102,33 @@ export async function cleanDataset(report: QualityReportResponse, actions: Clean
 
 export async function downloadCleaned(report: QualityReportResponse, filename: string) {
   const response = await fetch(`${runPath(report)}/download`);
+  return saveFile(response,filename);
+}
+
+export async function downloadReport(report:QualityReportResponse,format:string){
+  const response=await fetch(runPath(report)+"/report?format="+encodeURIComponent(format));
+  const name=response.headers.get("Content-Disposition")?.split("UTF-8''")[1];
+  return saveFile(response,name?decodeURIComponent(name):"quality_report."+format);
+}
+
+async function saveFile(response:Response,filename:string){
   await checkResponse(response);
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.download = filename;
   link.href = url;
   document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try {link.click()} finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
+
+export async function query<T>(path:string, signal?:AbortSignal):Promise<T> {
+  return handleJsonResponse<T>(await fetch(path,{signal}));
+}
+export async function post<T>(path:string, body:unknown, signal?:AbortSignal):Promise<T> {
+  return handleJsonResponse<T>(await fetch(path,{method:"POST",signal,
+    headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}));
+}
+export const datasetPath = (id:string)=>"/api/datasets/"+encodeURIComponent(id);

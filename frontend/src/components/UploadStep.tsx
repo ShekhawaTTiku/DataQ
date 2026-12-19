@@ -1,3 +1,5 @@
+import { AnalyticsPanel } from "./AnalyticsPanel";
+import { datasetPath } from "../api";
 import { useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import type { ColumnProfile, DatasetUploadResponse, HealthResponse } from "../types";
@@ -218,6 +220,7 @@ export default function UploadStep({
       <section aria-busy={busy} aria-label="File summary">
         <p className="detail">Spaces and blank cells count as missing. Missing percentages use all rows. Distinct percentages use only populated values.</p>
         <ColumnLedger key={dataset.profile_id ?? dataset.dataset_id + activeSheetName} columns={dataset.columns} />
+        {dataset.analytics_available && <AnalyticsPanel key={"analytics-"+dataset.profile_id} path={datasetPath(dataset.dataset_id)} profile={dataset.profile_id}/>}
       </section>
       <Disclosure className="preview-disclosure" key={"preview-" + (dataset.profile_id ?? dataset.dataset_id + activeSheetName)}
         title={`${showPreview ? "Hide" : "Show"} data preview (${count(dataset.preview_rows.length, "row")})`}

@@ -90,7 +90,7 @@ def replace_analysis(db: Session, dataset_id: str, profile: dict) -> DatasetAnal
     analysis.profile_id = str(uuid.uuid4())
     analysis.schema_hash = schema_hash(profile["columns"])
     analysis.reader_json = profile["reader"].model_dump_json()
-    analysis.analytics_json = "null"
+    analysis.analytics_json = profile.get("analytics_json", "null")
     return analysis
 
 

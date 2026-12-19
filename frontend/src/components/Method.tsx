@@ -21,7 +21,8 @@ const dataRows = [
   ["Column names and inferred types", true],
   ["Null and unique counts and percentages", true],
   ["Your context answers", true],
-  ["Scores, findings and the cleaned copy", false],
+  ["Scores, findings and the cleaned copy", false, "Computed here"],
+  ["Analytics, outliers, analyst rules, templates and history", false, "Stays here"],
 ] as const;
 
 // Keep these descriptions aligned with the checks and N/A paths in backend/scoring.py.
@@ -44,9 +45,9 @@ export function PrivacyLedger({ health }: { health?: HealthResponse | null }) {
     <Ledger label="What leaves this computer" className="privacy-ledger">
       <thead><tr><th scope="col">Data</th><th scope="col">Stays on this computer</th>
         <th scope="col">Sent to a cloud planner (only if you turn it on)</th></tr></thead>
-      <tbody>{dataRows.map(([label, sent], i) => <tr key={label}>
+      <tbody>{dataRows.map(([label, sent, location]) => <tr key={label}>
         <th scope="row">{label}</th>
-        <td data-label="On this computer"><span className="privacy-value"><Check size={16} aria-hidden="true"/>{i === 6 ? "Computed here" : "Stays here"}</span></td>
+        <td data-label="On this computer"><span className="privacy-value"><Check size={16} aria-hidden="true"/>{location ?? "Stays here"}</span></td>
         <td data-label="Cloud planning on"><span className="privacy-value">
           {sent ? <><Check size={16} aria-hidden="true"/>Sent</> : <><span aria-hidden="true">–</span> Never sent</>}
         </span></td>

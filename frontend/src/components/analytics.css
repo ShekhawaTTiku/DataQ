@@ -1,0 +1,13 @@
+.analytics figure, .trend-plot { margin: var(--lg) 0; display:grid; gap:var(--md); overflow-wrap:anywhere }
+.analytics svg[viewBox^="0 0 320"], .trend-plot svg { width:100%; fill:var(--ink); background:var(--sheet); align-self:center }
+.analytics select, .trend-plot select { display:block; width:100%; min-height:44px }
+.analytics .selected { background:var(--mark-wash) }
+.analytics .button { max-width:100%; overflow-wrap:anywhere }
+.analytics .data { overflow-wrap:anywhere; white-space:normal }
+@container app (min-width:64rem) {
+  .analytics figure, .trend-plot { grid-template-columns:minmax(0,4fr) minmax(0,8fr); column-gap:var(--lg) }
+  .analytics figcaption, .trend-plot figcaption { grid-column:1/-1 }
+}
+@media (forced-colors:active) {
+  .analytics svg, .trend-plot svg { --ink:CanvasText; --sheet:Canvas; --rule:CanvasText; --mark-wash:Highlight }
+}
