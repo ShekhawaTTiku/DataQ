@@ -15,11 +15,11 @@
 - **Consequences** Search and display changes stay in React. File selection, approval, scoring and cleaning continue to use the existing API. The build needs no third-party asset requests, chart library, new data store or migration. Use synthetic examples for public screenshots.
 - **Verification on 14 December 2026** The interface uses font-relative container queries after text-only enlargement exposed a stepper overflow. A shared expansion control bounds long profile and cleaning lists without hiding short lists. The frontend formats counts and preserves the values that Python returns.
 
-## ADR-019 — DataGrade identity and local interface assets
+## ADR-019 — DataQ identity and local interface assets
 - **Date** 2026-12-13
 - **Status** Accepted. Updates the presentation choices in ADR-009 and ADR-010.
 - **Context** Analysts need to find cleaning directly from a finished score and compare dimensions on small screens. The demo must also work without a network connection.
-- **Decision** Bundle DM Sans, the DataGrade mark, an upload illustration and two fictional CSV examples with Vite. Send examples through the standard upload endpoint. Use text for context readiness, aligned rows for weights and scores, and a direct link from the dashboard controls to the cleaning checklist. Keep the existing database names, file paths and API routes.
+- **Decision** Bundle DM Sans, the DataQ mark, an upload illustration and two fictional CSV examples with Vite. Send examples through the standard upload endpoint. Use text for context readiness, aligned rows for weights and scores, and a direct link from the dashboard controls to the cleaning checklist. Keep the existing database names, file paths and API routes.
 - **Consequences** The UI requires no font service, sample server or database migration. User uploads and run history stay in their existing locations. New examples must be synthetic and reviewed before inclusion in the public build.
 
 ## ADR-018 — Clean copies from verified scores
@@ -160,3 +160,19 @@
 - **Decision:** (1) Split Playwright E2E coverage into **Suite A** (all 9 sheets tested live against FastAPI `/upload`, `/select-sheet`, `/score` using a DB-backed `/blueprint` route helper), **Suite B** (unmocked live AI + deterministic scoring on `Power Connection`, `Water Connection`, and `Observations`), and **Suite C** (UX, stepper locks, scroll reset, error recovery, and `1440x900`/`1280x720` screenshots); (2) set `max_completion_tokens=4096` in `GroqProvider.generate()` and limit `SYSTEM_PROMPT` to at most 12 concise rules.
 - **Rationale:** Verifies every sheet deterministically while proving live AI blueprint planning and fixing real-world wide-schema token truncation in Groq fallback.
 - **Consequences:** `npm run test:e2e` validates the compiled Single-Command Demo app (`uvicorn backend.main:app` on `:8000`) end-to-end with zero console/page/HTTP errors.
+
+## ADR-022 — Canonical input and cleaned formats
+
+Accepted 2026-12-18. Bind the seven readers and selected sheet to verified bytes. Preserve CSV and XLSX writers. Convert XLS to XLSX and flat TXT, JSON, XML and Parquet tables to CSV. Export retains scored values and order without promising original formatting or structure.
+
+## ADR-023 — Local descriptive analytics
+
+Accepted 2026-12-18. Keep float64 summaries and banded missing counts in versioned local snapshots. Outlier candidates have no effect on scoring, findings or cleaning. ADR-014's explicit provider allowlist is unchanged.
+
+## ADR-024 — Reviewed revisions and reusable approvals
+
+Accepted 2026-12-18. Validate analyst rules in immutable children. Fingerprint approved definitions, lineage, reader and reference time. Derive independent immutable template versions from approved originals. Reuse requires exact operands, acknowledgement of type changes and fresh approval. Saved answers including notes survive dataset deletion.
+
+## ADR-025 — Saved reports and comparable series
+
+Accepted 2026-12-18. Project saved evidence into three offline report formats. Keep cleaned replay separate. Query indexed summaries by source, schema or template, separate populations and break lines at unknown or different configurations. Missing historical measurements stay unavailable.

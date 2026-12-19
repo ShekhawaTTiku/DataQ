@@ -1,8 +1,8 @@
-# DataGrade v2.0 implementation plan
+# DataQ v2.0 implementation plan
 
 Planning checkpoint · 18 December 2026 · Baseline v1.0.1, main at `fc63e7a` · Proposed decisions for review
 
-Implement in [phase order](#8-execution-order). Use the current DataGrade checkout. The [product brief](../PRODUCT.md), [Redline specification](../DESIGN.md), [API](api_contract.md), [scoring reference](scoring_logic.md), [architecture](architecture.md) and [ADRs](decisions.md) govern existing behavior. The older Proof sheets captures predate the current interface. This document supersedes the deferral in [requirements](requirements.md) only for the six requested capabilities.
+Implement in [phase order](#8-execution-order). Use the current DataQ checkout. The [product brief](../PRODUCT.md), [Redline specification](../DESIGN.md), [API](api_contract.md), [scoring reference](scoring_logic.md), [architecture](architecture.md) and [ADRs](decisions.md) govern existing behavior. The older Proof sheets captures predate the current interface. This document supersedes the deferral in [requirements](requirements.md) only for the six requested capabilities.
 
 ## 1. Architecture and scope
 
@@ -299,7 +299,7 @@ Run Playwright against the production bundle through `frontend/e2e/run.mjs`, one
 
 ### Commands for implementation and sign-off
 
-Run from the DataGrade root on system Python 3.11. At baseline use existing requirements. During phase 1 verify wheel availability before installing the proposed pins. Keep the test reader out of production dependencies. Use an offline test environment with `DQ_LIVE` unset. Existing private-workbook cases run only when their authorized fixture is present. Record skips explicitly. Every new scenario must run from synthetic data.
+Run from the DataQ root on system Python 3.11. At baseline use existing requirements. During phase 1 verify wheel availability before installing the proposed pins. Keep the test reader out of production dependencies. Use an offline test environment with `DQ_LIVE` unset. Existing private-workbook cases run only when their authorized fixture is present. Record skips explicitly. Every new scenario must run from synthetic data.
 
 ```powershell
 py -3.11 --version

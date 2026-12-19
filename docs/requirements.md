@@ -1,4 +1,6 @@
-# Product Requirements — DataGrade
+# Product Requirements — DataQ
+
+The v1 scope below is historical. The [v2 plan](v2_implementation_plan.md) supersedes the format, analytics, rules, templates, reports and history deferrals. See [verification status](v2_progress.md).
 
 ## 1. Locked MVP v1 Scope
 

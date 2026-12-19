@@ -66,3 +66,7 @@ Displayed score = 91.94
 ```
 
 A plan can receive an Excellent badge while important fields are blank. Review evidence and coverage before making a decision.
+
+## Local analytics v1
+
+Each numeric summary uses finite parsed float64 values, which may round long identifiers. Missing and invalid observations are counted separately. Quantiles interpolate linearly, variance uses n−1, skew and Fisher excess use sample corrections. Histogram intervals include the left endpoint and only the last includes the right. Strict absolute sample Z above 3 and values outside Q1−1.5 IQR through Q3+1.5 IQR are informational. Union counts each position once. Missing bands partition up to 64 contiguous groups in displayed order. These aggregates never enter the grade, fixes or planner.

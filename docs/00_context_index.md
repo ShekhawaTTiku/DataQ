@@ -1,8 +1,10 @@
 # Project Map & Documentation Index
 
-**DataGrade · MVP v1.0.1**
+**DataQ · v2.0.0 · scoring v1.0.1**
 
 This local-first application profiles one tabular dataset at a time. A planner proposes scoring weights and checks using an allowlisted schema summary and the analyst's context. The analyst reviews and approves the plan, Python runs all checks deterministically on the local table, and the analyst can select fixes, compare the cleaned score, and download the retained copy. The default local mode runs completely offline without provider credentials.
+
+[v2 progress](v2_progress.md) tracks seven inputs, local analytics, Rule Studio, versioned templates, offline reports and run history. See the [implementation plan](v2_implementation_plan.md) for statistical definitions and the acceptance matrix.
 
 ## Documentation
 
@@ -14,7 +16,7 @@ This local-first application profiles one tabular dataset at a time. A planner p
 | [Architecture](architecture.md) | Data flow, privacy trust boundary, SQLite schema and runtime processes |
 | [API contract](api_contract.md) | REST endpoints, error semantics and offline PowerShell usage example |
 | [Scoring logic](scoring_logic.md) | Normalization, 6-dimension formulas, cleaning/rescoring rules and worked example |
-| [Decision records](decisions.md) | Architectural Decision Records (`ADR-001` through `ADR-021`) |
+| [Decision records](decisions.md) | Architectural Decision Records (`ADR-001` through `ADR-025`) |
 | [E2E test report](e2e_test_report.md) | Verification suites, browser coverage and workload measurements |
 | [Handover & operations](handover.md) | Demo startup, backups, retention CLI, recovery guide and distribution |
 
@@ -36,9 +38,9 @@ This local-first application profiles one tabular dataset at a time. A planner p
 
 ## Launch & Verification
 
-From the `DataGrade` root directory (after `py -3.11 -m pip install -r requirements.txt`):
+From the `DataQ` root directory (after `py -3.11 -m pip install -r requirements.txt`):
 
 - **Demo mode (isolated storage):** run [Start Demo.cmd](../Start%20Demo.cmd) or `py -3.11 -m backend.demo`, then open `http://127.0.0.1:8000`.
 - **Standard server:** run `py -3.11 -m uvicorn backend.main:app --host 127.0.0.1 --port 8000`.
-- **Backend tests:** run `py -3.11 backend/verify_backend.py` and `py -3.11 -m unittest backend.test_release backend.test_cleaning`.
+- **Backend tests:** run `py -3.11 backend/verify_backend.py` and `py -3.11 -m unittest backend.test_release backend.test_cleaning backend.test_v2_smoke`.
 - **Frontend build & tests (requires Node.js + `npm ci --prefix frontend`):** run `npm --prefix frontend run check` (runs `design:lint`, `tsc -b`, `vite build`, `vitest run`, and Playwright Chromium tests).

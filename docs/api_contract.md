@@ -1,6 +1,6 @@
-# HTTP API for MVP v1.0.1
+# HTTP API for DataQ v2.0.0
 
-The default base URL is `http://127.0.0.1:8000`. The running server exposes [interactive API documentation](http://127.0.0.1:8000/docs) and [OpenAPI JSON](http://127.0.0.1:8000/openapi.json). Successful operations return HTTP 200 and JSON except the binary download. The upload uses multipart form data. Other POST bodies are JSON.
+The default base URL is `http://127.0.0.1:8000`. The running server exposes [interactive API documentation](http://127.0.0.1:8000/docs) and [OpenAPI JSON](http://127.0.0.1:8000/openapi.json). Successful operations return HTTP 200 and JSON except downloads. The upload uses multipart form data. Other POST bodies are JSON.
 
 ## Health
 
@@ -8,7 +8,7 @@ The default base URL is `http://127.0.0.1:8000`. The running server exposes [int
 
 ## Upload and worksheet selection
 
-- `POST /api/datasets/upload` accepts one file under the field `file`. Accepted extensions are CSV and XLSX. The default and maximum size is 52,428,800 bytes. For Excel the first nonempty worksheet is selected.
+- `POST /api/datasets/upload` accepts one file under the field `file`. Accepted extensions are CSV, XLSX, XLS, TXT, JSON, XML and Parquet. The default and maximum size is 52,428,800 bytes. For Excel the first nonempty worksheet is selected.
 - `POST /api/datasets/{dataset_id}/select-sheet` accepts a `sheet_name` string containing the exact worksheet name. It re-profiles the selected sheet and keeps the same dataset ID. Only Excel supports this call.
 
 Both return `DatasetUploadResponse`. It contains `dataset_id`, `filename`, `sheet_name`, `selected_sheet`, `available_sheets`, `warnings`, `row_count`, `col_count`, `overall_null_percentage`, `columns` and up to ten `preview_rows`. The sheet fields are null and the sheet list empty for CSV. A sheet entry includes name, row_count, col_count and is_empty. A column includes name, inferred_type, null_count, null_percentage, unique_count, unique_percentage, min_value and max_value. The preview and extrema stay local.
@@ -104,8 +104,26 @@ HTTP errors contain a `detail` string or validation list. Avoid logging entire v
 
 | HTTP | Recovery |
 |---:|---|
-| 400 | Supply a readable, populated CSV or XLSX. Check quoting, header-only input, encrypted workbooks or an empty worksheet. |
+| 400 | Supply a readable, populated supported table. Check quoting, header-only input, encrypted workbooks or an empty worksheet. |
 | 404 | Check dataset, worksheet, blueprint, run and file existence. Re-upload if the stored source is unavailable. |
 | 409 | Refresh a stale profile, upload the original again or generate a new blueprint after a context or worksheet change. |
 | 413 | Reduce the file or split the workbook. Expanded XLSX content over 512 MiB is rejected. |
 | 422 | Correct invalid input, field names, total weight or altered rule definitions. |
+
+## Local v2 operations
+
+Let D be /api/datasets/{dataset_id} and R be D/runs/{run_id}. The [wire contract and statistical definitions](v2_implementation_plan.md#5-api-rule-approval-and-privacy) describe the response fields. Scoring stays at 1.0.1. Upload and sheet selection add profile_id, schema_hash, reader and analytics_available. Send expected_profile_id when selecting or planning. Cleaned XLS becomes XLSX and new non-workbook formats become CSV.
+
+| Route | Input and result |
+|---|---|
+| GET D/analytics or R/analytics | Current requires profile_id. Both page by offset and limit 1–64, default 16. Legacy absence returns 409. |
+| POST D/blueprints/{blueprint_id}/revisions | Send profile_id, questionnaire, weights, one switch per immutable rule and up to 100 custom drafts. Review the returned child before using the unchanged score request. |
+| POST /api/templates or /api/templates/{id}/versions | Send dataset_id and approved original run_id with name for creation or expected_version for append. Conflicts return 409. |
+| GET /api/templates, /api/templates/{id}/versions, /api/templates/{id}/versions/{version} | Latest versions with optional q, version history or one detail. Lists take cursor and limit up to 100. |
+| DELETE /api/templates/{id}?expected_version=N | Delete all versions only when the latest version matches and no blueprints or runs reference the template. |
+| POST D/template-match or D/apply-template | Send profile_id, template_id, version. Apply adds questionnaire and acknowledge_type_changes. Missing operands block local reuse. |
+| GET R/report | Required format pdf, html or xlsx. Uses saved evidence only. GET R/download still requires verified cleaned replay. |
+| GET /api/runs | Filter q, sheet, dataset_id, kind, health_status, template_id and version. Newest first, limit 1–100. |
+| GET /api/trends | group_by source, schema or template and corresponding group_key. Optional template version, kind original or cleaned. Oldest first, limit 1–250. |
+
+Both history queries accept from_utc inclusive, to_utc exclusive and a filter-bound cursor. Continue with next_cursor until null. Analytics, rules, templates, reports and history remain local. Template notes survive source retention.

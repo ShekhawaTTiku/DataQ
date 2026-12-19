@@ -1,5 +1,7 @@
 # Handover and operations
 
+Back up the matching SQLite store and uploads together while the service is stopped. Keep demo and standard stores separate. Saved template defaults, including notes, survive source removal. Report exports use snapshots while cleaned downloads still require the upload. See [v2 progress](v2_progress.md).
+
 ## Before a demonstration
 
 1. Keep the workspace on a trusted Windows machine. A release copy needs the system Python 3.11 launcher and installed requirements. Use the [setup guide](../README.md).
@@ -57,4 +59,4 @@ Inspect the byte size and linked counts. **Deletion is permanent.** With the ser
 
 The GitHub checkout contains the source and synthetic examples. Install the dependencies and build the interface as described in the [README](../README.md#4-build-the-frontend-interface). Use the built-in examples for public demonstrations.
 
-`DataGrade-MVP-v1.zip` includes the source, locked frontend dependencies manifest, prebuilt DataGrade interface with two built-in examples, example configuration, two standalone demonstration CSVs and handover materials. It excludes keys, local databases, upload directories, raw workbook data, Kaggle downloads, package caches and installed dependencies. This file was produced for local handover. The public checkout includes aggregate evaluation results and schema examples. Check the data owner's sharing rules before distributing any internship evidence.
+The original MVP v1 ZIP includes the source, locked frontend dependencies manifest, prebuilt DataQ interface with two built-in examples, example configuration, two standalone demonstration CSVs and handover materials. It excludes keys, local databases, upload directories, raw workbook data, Kaggle downloads, package caches and installed dependencies. This file was produced for local handover. The public checkout includes aggregate evaluation results and schema examples. Check the data owner's sharing rules before distributing any internship evidence.

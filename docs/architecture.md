@@ -1,5 +1,7 @@
 # System architecture
 
+Local analytics snapshots accompany profiles and saved runs. Template versions persist independently of source retention. Report renderers read saved evidence. History projects summary fields and uses filter-bound cursors. See [ADRs 022–025](decisions.md).
+
 The React wizard uses one FastAPI origin in demo mode. FastAPI reads files with Pandas and OpenPyXL, persists metadata in SQLite and runs all score calculations locally. Optional providers return a typed proposal. A human can adjust its weights and enable or disable each proposed rule.
 
 ## Data flow
@@ -33,7 +35,7 @@ flowchart LR
     O -->|Missing key or failure| F
 ```
 
-## DataGrade interface
+## DataQ interface
 
 Vite bundles Archivo Variable, IBM Plex Mono, the application mark and two synthetic examples. The browser loads them from the app origin. Selecting an example creates a CSV file in the browser and uses the same upload endpoint as a file from disk. Both paths create a stored dataset. The [design system](../DESIGN.md) sets the presentation rules. The shared column filter changes only the rendered list. The profile and scoring engine continue to use the full table.
 
