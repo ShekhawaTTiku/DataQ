@@ -4,7 +4,11 @@ import { Button } from "./ui/Button";
 import { Alert, Disclosure, Ledger, RequestError } from "./ui/Controls";
 import { useListExpansion } from "./useListExpansion";
 
+import {RuleStudio,type Changes} from "./RuleStudio";
 interface BlueprintStepProps {
+  columns?:string[];
+  revise?:(changes:Changes)=>void;
+  invalidate?:()=>void;
   questionnaire?: ContextQuestionnaire;
   blueprint: BlueprintResponse;
   weights: DimensionWeights;
@@ -32,7 +36,7 @@ const GROUPS = [
   { key: "accuracy_rules", title: "Accuracy" },
 ] as const;
 
-function ruleLabel(rule: SuggestedRules[keyof SuggestedRules][number]) {
+export function ruleLabel(rule: SuggestedRules[keyof SuggestedRules][number]) {
   if ("expected_format" in rule) return rule.column + " is " + rule.expected_format.replace(/_/g, " ");
   if ("left_col" in rule) return [rule.left_col, rule.operator, rule.right_col].join(" ");
   if (rule.rule_type === "range") return rule.column + " (" + (rule.min_val ?? "−∞") + " to " + (rule.max_val ?? "∞") + ")";
@@ -40,7 +44,7 @@ function ruleLabel(rule: SuggestedRules[keyof SuggestedRules][number]) {
 }
 
 export default function BlueprintStep({
-  blueprint, questionnaire,
+  blueprint, questionnaire, columns,revise,invalidate,
   weights,
   rules,
   isScoring,
@@ -50,6 +54,7 @@ export default function BlueprintStep({
   onBack,
   onRunScore,
 }: BlueprintStepProps) {
+  const [dirty,change]=useState(false);
   const [rulesExpanded, setRulesExpanded] = useState(false);
   const scoreAction = useRef<HTMLButtonElement>(null);
   const totalWeight = Number(
@@ -63,7 +68,7 @@ export default function BlueprintStep({
   const enabledRules = checks.filter((rule) => rule.enabled).length;
   const local = blueprint.provider_used === "default_fallback";
 
-  const provider = local ? "Planned on this computer" : blueprint.provider_used === "gemini" ? "Planned by Gemini" : "Planned by Groq";
+  const provider = blueprint.template ? "Saved template · "+blueprint.template.name+" v"+blueprint.template.version : local ? "Planned on this computer" : blueprint.provider_used === "gemini" ? "Planned by Gemini" : "Planned by Groq";
   const ruleCounts: Record<DimensionKey, number> = {
     completeness: 1, uniqueness: 1,
     validity: rules.validity_checks.filter(rule => rule.enabled).length,
@@ -109,7 +114,7 @@ export default function BlueprintStep({
   return (
     <fieldset disabled={isScoring} className="blueprint">
       <legend className="sr-only">Scoring plan</legend>
-      <h1 tabIndex={-1}>{local ? "Local" : "AI"} scoring blueprint review</h1>
+      <h1 tabIndex={-1}>{blueprint.template?"Template":local ? "Local" : "AI"} scoring blueprint review</h1>
       <p className="provenance"><strong>{provider}</strong>{!local && <> <span className="data">{blueprint.model_used}</span></>}</p>
       {blueprint.fallback_triggered && blueprint.fallback_reason && (
         <Alert kind="caution"><strong>Planning switched automatically.</strong> {blueprint.fallback_reason}</Alert>
@@ -196,13 +201,17 @@ export default function BlueprintStep({
           </div> : <Alert kind="note">The planner didn’t suggest any additional rules.</Alert>}
         </>}
       </Disclosure>
+      {columns && revise && blueprint.profile_id && <RuleStudio plan={blueprint} columns={columns} rules={rules}
+        valid={isSumValid} dirty={dirty} change={v=>{change(v);invalidate?.()}} apply={revise}/>}
+      {dirty&&<p>Apply or cancel your rule changes before scoring.</p>}
+      {blueprint.parent_blueprint_id&&!dirty&&<p role="status">Review the revised checks before running them.</p>}
       {error && <RequestError message={error}>Check your weights and rules before trying again.</RequestError>}
       <div className="split step-actions">
         <Button onClick={onBack}>Back to context</Button>
         <div className="action-dock">
           {isSumValid ? <span className="detail">DataQ runs these checks locally.</span> :
             <span className="detail">Weights must total 100%.</span>}
-          <Button ref={scoreAction} variant="primary" onClick={onRunScore} disabled={!isSumValid}
+          <Button ref={scoreAction} variant="primary" onClick={onRunScore} disabled={!isSumValid||dirty}
             aria-describedby={!isSumValid ? "weight-reason" : undefined} busyLabel={isScoring ? "Scoring dataset…" : undefined}>Run quality checks</Button>
         </div>
       </div>

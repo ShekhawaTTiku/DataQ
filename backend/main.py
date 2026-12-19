@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from backend import analytics
+from backend import analytics, rules
 from backend.schemas import AnalyticsPage, AnalyticsSnapshot
 from fastapi import Query, Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -454,6 +454,8 @@ def score_dataset(
     analysis = _analysis_for(db, dataset)
     token, schema, digest = analysis.profile_id, analysis.schema_hash, dataset.file_sha256
     details = db.get(BlueprintDetails, blueprint.id)
+    if details and details.parent_blueprint_id:
+        rules.unique_checks(payload.rules)
     if details and details.profile_id != token:
         raise HTTPException(409, "This blueprint belongs to an earlier profile. Generate a new blueprint.")
     try:
@@ -491,6 +493,8 @@ def score_dataset(
         scoring_version=SCORING_VERSION,
         warnings=profile.get("warnings", []),
         evidence=ApprovalEvidence(profile_id=token, schema_hash=schema, reader=reader,
+                                  parent_blueprint_id=details.parent_blueprint_id if details else None,
+                                  template=rules.reference(db, details),
                                   origins=json.loads(details.origins_json) if details else [],
                                   resolved_validity_checks=resolve_validity_checks(profile, payload.rules), approval_hash=""),
     )
@@ -715,6 +719,19 @@ def saved_statistics(dataset_id: str, run_id: str, offset: int = Query(0, ge=0),
     if not run or run.dataset_id != dataset_id:
         raise HTTPException(404, "Run not found.")
     return analytics.page(getattr(db.get(RunDetails, run_id), "analytics_json", None), offset, limit)
+
+
+def _current(db, dataset_id, token):
+    dataset = db.get(Dataset,dataset_id)
+    if not dataset:
+        raise HTTPException(404, "Dataset not found.")
+    return _lock_profile(db,dataset_id,token,dataset.file_sha256)
+
+
+@app.post("/api/datasets/{dataset_id}/blueprints/{blueprint_id}/revisions")
+def revise_blueprint(dataset_id: str, blueprint_id: str, payload: rules.Revision,
+                     db: Session = Depends(get_db)) -> BlueprintResponse:
+    return rules.revise(db,_current(db,dataset_id,payload.profile_id),blueprint_id,payload)
 
 
 # === Single-Command Demo Mode: Optional Compiled Frontend Static Serving ===

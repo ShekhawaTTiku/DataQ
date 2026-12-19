@@ -191,6 +191,8 @@ def init_db() -> None:
             ):
                 name = "ix_" + table + "_" + columns.replace(",", "_")
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_revision_retry ON "
+                              "blueprint_details(parent_blueprint_id, revision_hash) WHERE parent_blueprint_id IS NOT NULL"))
         from backend.storage import backfill_runs
         backfill_runs(engine)
 

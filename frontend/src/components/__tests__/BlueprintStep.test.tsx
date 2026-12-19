@@ -135,3 +135,23 @@ describe("BlueprintStep", () => {
     expect(onRunScore).toHaveBeenCalledTimes(1);
   });
 });
+
+it("disables a copied proposal and requires review before scoring", async()=>{
+  const user=userEvent.setup(), revise=vi.fn(),run=vi.fn();
+  render(<BlueprintStep blueprint={{...MOCK_BLUEPRINT,profile_id:"profile"}}
+    columns={["customer_email","ship_date","order_date"]} revise={revise}
+    weights={MOCK_BLUEPRINT.weights} rules={MOCK_BLUEPRINT.suggested_rules}
+    isScoring={false} error={null} onWeightsChange={vi.fn()} onRulesChange={vi.fn()}
+    onBack={vi.fn()} onRunScore={run}/>);
+  await user.click(screen.getByText("Rule studio"));
+  await user.click(screen.getAllByText("Edit as custom")[0]);
+  expect(screen.getByRole("button",{name:/Run quality checks/})).toBeDisabled();
+  await user.click(screen.getByText("Cancel changes"));
+  expect(screen.getByRole("button",{name:/Run quality checks/})).toBeEnabled();
+  await user.click(screen.getAllByText("Edit as custom")[0]);
+  await user.selectOptions(screen.getByLabelText("Expected format"),"non_empty_string");
+  await user.click(screen.getByText("Apply rule changes"));
+  expect(revise.mock.calls[0][0].switches[0]).toEqual({id:"val_1",enabled:false});
+  expect(revise.mock.calls[0][0].custom[0]).toMatchObject({source_rule_id:"val_1",expected_format:"non_empty_string"});
+  expect(run).not.toHaveBeenCalled();
+});

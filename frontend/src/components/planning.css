@@ -103,3 +103,8 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--wash)
   .weight-fill { forced-color-adjust: none; background-color: CanvasText; }
   .weight-fill.hatch { background-color: Canvas; }
 }
+
+.studio fieldset { margin-block:var(--md); border-top:1px solid var(--rule); padding-block:var(--md) }
+.studio label:not(.check-label), .local-form label:not(.check-label) { display:grid; gap:var(--xs); min-width:0 }
+.studio select, .studio input:not([type=checkbox]), .studio textarea, .local-form :is(select,input:not([type=checkbox])) { width:100%; min-height:44px; min-width:0 }
+.studio .split { overflow-wrap:anywhere; flex-wrap:wrap }

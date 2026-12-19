@@ -11,7 +11,7 @@ import "./components/planning.css";
 import "./components/upload.css";
 import "./shell.css";
 import mark from "./dataq.svg";
-import { fetchHealth, generateBlueprint, runQualityScore, selectDatasetSheet, uploadDataset } from "./api";
+import { post,datasetPath,fetchHealth, generateBlueprint, runQualityScore, selectDatasetSheet, uploadDataset } from "./api";
 import BlueprintStep from "./components/BlueprintStep";
 import ContextStep from "./components/ContextStep";
 import DashboardStep from "./components/DashboardStep";
@@ -322,7 +322,15 @@ export default function App() {
         )}
 
         {step === 3 && blueprint && editedWeights && editedRules && (
-          <BlueprintStep
+          <BlueprintStep key={blueprint.blueprint_id} columns={dataset?.columns.map(c=>c.name)} invalidate={invalidateReport}
+            revise={async changes=>{
+              setIsScoring(true);setScoreError(null);
+              try {
+                const next=await post<BlueprintResponse>(datasetPath(blueprint.dataset_id)+"/blueprints/"+encodeURIComponent(blueprint.blueprint_id)+"/revisions",
+                  {...changes,profile_id:blueprint.profile_id,weights:editedWeights,questionnaire:getNormalizedQuestionnaire()});
+                setBlueprint(next);setEditedRules(next.suggested_rules);setEditedWeights(next.weights);
+              } catch(e){setScoreError((e as Error).message)} finally {setIsScoring(false)}
+            }}
             blueprint={blueprint}
             weights={editedWeights}
             questionnaire={questionnaire}
