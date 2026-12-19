@@ -58,7 +58,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="DataGrade",
+    title="DataQ",
     version="1.0.1",
     lifespan=lifespan,
 )
@@ -207,7 +207,7 @@ def upload_dataset(
 @contextmanager
 def _verified_copy(dataset: Dataset):
     """Parse only the bounded private copy of the bytes that were hashed."""
-    with tempfile.TemporaryDirectory(prefix="datagrade-read-") as folder:
+    with tempfile.TemporaryDirectory(prefix="dataq-read-") as folder:
         path = Path(folder) / Path(dataset.file_path).name
         digest = hashlib.sha256()
         limit = get_settings().MAX_UPLOAD_MB * 1024 * 1024

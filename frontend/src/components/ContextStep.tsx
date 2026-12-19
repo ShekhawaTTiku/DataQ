@@ -84,7 +84,7 @@ export default function ContextStep({
             <h2 className="title">Why we ask</h2>
             <p>{useCloud
               ? "The cloud planner uses your answers to suggest weights and checks. You can review them before scoring."
-              : "DataGrade saves your purpose for reference. Local checks use standard weights, column types and names. Choose a key or date to check duplicates or freshness."}</p>
+              : "DataQ saves your purpose for reference. Local checks use standard weights, column types and names. Choose a key or date to check duplicates or freshness."}</p>
             <fieldset className="plan-mode">
               <legend className="title">Planning</legend>
               <label className="check-label">
@@ -105,8 +105,8 @@ export default function ContextStep({
                 </tbody>
               </Ledger>}
               <p className="detail" id="mode-hint">
-                {useCloud ? <>{providers(health) || "Gemini or Groq"} can plan these checks. Leave out private details. If DataGrade detects sensitive patterns, it plans locally.</>
-                  : <>Your answers stay on the computer running DataGrade. {!cloudAvailable && "No cloud provider is configured. Planning runs locally."}</>}
+                {useCloud ? <>{providers(health) || "Gemini or Groq"} can plan these checks. Leave out private details. If DataQ detects sensitive patterns, it plans locally.</>
+                  : <>Your answers stay on the computer running DataQ. {!cloudAvailable && "No cloud provider is configured. Planning runs locally."}</>}
               </p>
             </fieldset>
           </aside>

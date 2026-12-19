@@ -53,7 +53,7 @@ export function PrivacyLedger({ health }: { health?: HealthResponse | null }) {
       </tr>)}</tbody>
     </Ledger>
     <p className="detail">{configured ? configured + " can propose your blueprint. " : health ? "No cloud provider is configured. " : ""}
-      If sensitive patterns are detected, or no provider answers, DataGrade plans on this computer.</p>
+      If sensitive patterns are detected, or no provider answers, DataQ plans on this computer.</p>
   </>;
 }
 
@@ -84,7 +84,7 @@ export function HelpContent({health, unavailable}: { health:HealthResponse|null;
       <p>Files and results are stored on this computer and stay there after you start over. Scoring and cleaning always run locally.</p>
       <PrivacyLedger health={health}/>
       {(unavailable || !health || providers(health)) && <p className="detail">
-        {unavailable ? "Start the DataGrade server and refresh the page." : !health ? "Checking connection…" :
+        {unavailable ? "Start the DataQ server and refresh the page." : !health ? "Checking connection…" :
           "Configured models include " + [health.gemini_configured && health.gemini_model, health.groq_configured && health.groq_model].filter(Boolean).join(", ") + "."}
       </p>}
     </section>
@@ -93,7 +93,7 @@ export function HelpContent({health, unavailable}: { health:HealthResponse|null;
 }
 
 const steps = [
-  ["Upload", "Your file is read on this computer. DataGrade records a SHA-256 fingerprint to check for changes."],
+  ["Upload", "Your file is read on this computer. DataQ records a SHA-256 fingerprint to check for changes."],
   ["Context", "Answer a few questions about what the data is for. Choose a key to check for duplicates."],
   ["Blueprint", "Review the weights and rules before anything runs. Choose the checks to include."],
   ["Dashboard", "Python and Pandas run every check on every row. The model never produces a score."],

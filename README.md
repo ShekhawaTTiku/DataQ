@@ -1,10 +1,10 @@
 <div align="center">
 
-# 🛡️ DataGrade
+<h1><img alt="DataQ" src="docs/test-artifacts/dataq-logo.png" width="238"></h1>
 
 ### Hybrid AI & Deterministic Data Quality Auditing Platform
 
-*Profile CSV and Excel worksheets locally, plan domain-aware rules without exposing raw rows, score six data quality dimensions in Python, and export verified cleaned copies.*
+*Profile seven table formats locally, plan domain-aware rules without exposing raw rows, score six data quality dimensions in Python, and export verified cleaned copies.*
 
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![React](https://img.shields.io/badge/React-Web%20App-149ECA?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
@@ -22,19 +22,19 @@
 
 ## ✨ Overview
 
-**DataGrade** (`MVP v1.0.1`) is a local-first web application for auditing tabular datasets across six enterprise data quality dimensions: **Completeness**, **Uniqueness**, **Validity**, **Timeliness**, **Consistency**, and **Accuracy**.
+**DataQ** (`v2.0.0`) is a local-first web application for auditing tabular datasets across six enterprise data quality dimensions: **Completeness**, **Uniqueness**, **Validity**, **Timeliness**, **Consistency**, and **Accuracy**.
 
-Instead of letting an external language model compute scores or inspect raw records, DataGrade separates **blueprint planning** from **deterministic scoring**. You inspect the worksheet locally, answer five business-context questions, optionally ask Gemini or Groq for a typed validation blueprint (or run completely offline with the local baseline), adjust weights and rules, and let auditable Python math evaluate every row. When issues are found, you can select fixes interactively to build, re-score, and download a clean copy without altering the original file.
+Instead of letting an external language model compute scores or inspect raw records, DataQ separates **blueprint planning** from **deterministic scoring**. You inspect the worksheet locally, answer five business-context questions, optionally ask Gemini or Groq for a typed validation blueprint (or run completely offline with the local baseline), adjust weights and rules, and let auditable Python math evaluate every row. When issues are found, you can select fixes interactively to build, re-score, and download a clean copy without altering the original file.
 
 | 📁 Input | 🎯 Context & Plan | 🧮 Deterministic Score | 🧹 Clean & Export |
 |:---:|:---:|:---:|:---:|
-| `.csv` or multi-sheet `.xlsx` up to 50 MiB | 5-question context form + human-reviewed blueprint | Reproducible 6-dimension Python math with N/A handling | Selective row/column fixes, before/after comparison & `_cleaned` export |
+| CSV, XLSX, XLS, TXT, JSON, XML or Parquet up to 50 MiB | 5-question context form + human-reviewed blueprint | Reproducible 6-dimension Python math with N/A handling | Selective row/column fixes, before/after comparison & `_cleaned` export |
 
 <div align="center">
 
-![DataGrade upload workspace with built-in sample datasets](docs/test-artifacts/datagrade-start.png)
+![DataQ upload workspace with built-in sample datasets](docs/test-artifacts/dataq-start.png)
 
-[Phone layout](docs/test-artifacts/datagrade-mobile.png) · [Design system](DESIGN.md) · [Architecture](docs/architecture.md)
+[Phone layout](docs/test-artifacts/dataq-mobile.png) · [Design system](DESIGN.md) · [Architecture](docs/architecture.md)
 
 </div>
 
@@ -42,7 +42,9 @@ Instead of letting an external language model compute scores or inspect raw reco
 
 ## 🚀 Features
 
-- 📂 **Local Profiling (`.csv` & `.xlsx`):** Handles UTF-8/Latin-1 fallbacks, files up to **50 MiB** (with a 512 MiB workbook expansion guard), multi-sheet Excel selection, a searchable/expandable column profile ledger (tested on 194-column tables), and a collapsed-by-default 10-row preview.
+- **Local evidence and reuse.** Inspect statistics, missing values and outlier candidates. Author checks in Rule Studio or reuse a versioned template locally. Open History for trends and offline PDF, HTML and XLSX reports. See the [v2 verification log](docs/v2_progress.md) for limitations.
+
+- 📂 **Local Profiling (seven formats):** Handles UTF-8/Latin-1 fallbacks, files up to **50 MiB** (with a 512 MiB workbook expansion guard), multi-sheet Excel selection, a searchable/expandable column profile ledger (tested on 194-column tables), and a collapsed-by-default 10-row preview.
 - 🧽 **Real-World Export Hardening:** Treats Unicode non-breaking spaces (`\xa0`) and blank sentinel tokens (`N/A`, `na`, `null`, `-`) consistently as missing values, guards numeric identifiers from epoch-date misparsing, and emits non-blocking header-shift warnings on shifted SAP/MIS exports.
 - 🧭 **Progressive 4-Step Wizard:** Guides analysts from **Upload & Profile** → **Dataset Context** (compulsory domain/purpose gating + optional key/date/freshness questions + custom `"Other"` domain prompt guardrail) → **Blueprint Review** → **Quality Dashboard**.
 - 🤖 **Local Baseline + Privacy-Safe Cloud Planning:** Works 100% offline using deterministic local checks, or uses **Google Gemini (`gemini-4-hydrogen`)** with automatic **Groq (`openai/gpt-oss-120b`)** strict-JSON fallback—automatically reverting to local planning if sensitive column headers are detected.
@@ -103,8 +105,8 @@ External model APIs **never** receive raw dataset rows, text samples, preview ta
 ### 1. Clone the Repository
 
 ```powershell
-git clone https://github.com/ShekhawaTTiku/DataGrade.git
-cd DataGrade
+git clone https://github.com/ShekhawaTTiku/DataQ.git
+cd DataQ
 ```
 
 ### 2. Install Backend Dependencies
@@ -116,7 +118,7 @@ py -3.11 -m pip install -r requirements.txt
 
 ### 3. Configure Environment Variables (Optional)
 
-No API keys are required to run DataGrade in **Local baseline** mode. To enable optional cloud planning, copy `.env.example` to `.env` and fill in your credentials locally (never commit `.env`):
+No API keys are required to run DataQ in **Local baseline** mode. To enable optional cloud planning, copy `.env.example` to `.env` and fill in your credentials locally (never commit `.env`):
 
 ```dotenv
 GEMINI_API_KEY=your_gemini_api_key_here
@@ -189,9 +191,9 @@ npm run dev
 
 <div align="center">
 
-![Sales orders dashboard and cleaning checklist](docs/test-artifacts/datagrade-sales.png)
+![Sales orders dashboard and cleaning checklist](docs/test-artifacts/dataq-sales.png)
 
-[View the cleaned score and the full change breakdown](docs/test-artifacts/datagrade-cleaned.png)
+[View the cleaned score and the full change breakdown](docs/test-artifacts/dataq-cleaned.png)
 
 </div>
 
@@ -239,7 +241,7 @@ Defaults are defined in [backend/config.py](backend/config.py). Sensitive column
 ## 📁 Project Structure
 
 ```text
-DataGrade/
+DataQ/
 ├── backend/
 │   ├── main.py                # FastAPI REST API, CORS & compiled frontend/dist SPA serving
 │   ├── config.py              # Pydantic settings loader reading local root .env

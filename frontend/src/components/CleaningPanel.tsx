@@ -61,7 +61,7 @@ export default function CleaningPanel({
         await onCleaned(result);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "DataGrade could not process this copy.");
+      setError(err instanceof Error ? err.message : "DataQ could not process this copy.");
     } finally {
       onBusy(false);
     }
@@ -136,7 +136,7 @@ export default function CleaningPanel({
   }
   if (!fixes.length) {
     if (original.dimensions.some(d => d.issues.length > 0 || d.failed_count > 0)) {
-      return <Alert kind="caution">No automatic fixes are available for this run. Review the findings in the dimension breakdown. For an older run, restart DataGrade and score the file again.</Alert>;
+      return <Alert kind="caution">No automatic fixes are available for this run. Review the findings in the dimension breakdown. For an older run, restart DataQ and score the file again.</Alert>;
     }
     return <p className="no-cleaning" role="status"><Check aria-hidden="true" size={20}/>No cleaning needed for the checks that ran.</p>;
   }
@@ -225,7 +225,7 @@ export default function CleaningPanel({
               "Removing a column also removes its populated values and excludes its checks from the new score."}
           </Alert>}
           <p className="detail">
-            DataGrade removes each row once, even if it fails several checks.
+            DataQ removes each row once, even if it fails several checks.
             {fixes.some(f => f.canDrop && f.affected_rows > rowCount / 2) && " Column removal is suggested when more than half the values are missing."}
             {original.approved_config.selected_sheet && " Excel exports include only this sheet’s values."}
           </p>

@@ -1,1 +1,1 @@
-"""Backend package for DataGrade (MVP v1)."""
+"""Backend package for DataQ."""

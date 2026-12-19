@@ -1,4 +1,4 @@
-"""Launch DataGrade on loopback with separate, persistent demo storage."""
+"""Launch DataQ on loopback with separate, persistent demo storage."""
 from __future__ import annotations
 
 import argparse
@@ -54,7 +54,7 @@ def main() -> None:
             listener.bind((host, args.port))
         except OSError:
             parser.error(f"Cannot use {url}. Choose a free port with --port 8010.")
-        print(f"Open DataGrade at {url}. Press Ctrl+C here to stop.", flush=True)
+        print(f"Open DataQ at {url}. Press Ctrl+C here to stop.", flush=True)
         print("The demo saves uploads and reports separately from the main workspace.", flush=True)
         if not args.no_browser:
             threading.Thread(target=open_when_ready, args=(url,), daemon=True).start()

@@ -225,7 +225,7 @@ export default function UploadStep({
         {showPreview && <DataPreview dataset={dataset}/>}
       </Disclosure>
       <div className="split profile-actions action-dock">
-        <p className="detail">Changing the file or worksheet resets this analysis. The computer running DataGrade keeps saved results.</p>
+        <p className="detail">Changing the file or worksheet resets this analysis. The computer running DataQ keeps saved results.</p>
         <Button variant="primary" aria-label="Continue to context questions" disabled={busy} onClick={onContinue}>Continue to context</Button>
       </div>
     </div>

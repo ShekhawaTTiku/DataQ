@@ -13,6 +13,8 @@
 .brand, .tools { display: flex; gap: var(--sm); align-items: center; }
 .brand { font-size: 1.5rem; font-weight: 700; line-height: 1; letter-spacing: -.035em; }
 .brand img { width: 32px; }
+.wordmark { display:inline-flex; align-items:baseline; white-space:nowrap; }
+.brand-q { font-size:1.5em; line-height:1; }
 .tools { gap: var(--lg); }
 .connection { white-space: nowrap; }
 .connection.cloud { color: var(--ink); background: var(--mark); padding-inline: var(--xs); }
@@ -61,7 +63,9 @@
   .action-dock #fix-reason { grid-column: 1/-1; }
 }
 @container app (width < 23rem) {
-  .brand span { display: none; }
+  .brand img { display: none; }
+  .brand { font-size: 1rem; }
+  .tools { flex-wrap:wrap; justify-content:flex-end }
   .app-header { gap: var(--xs); }
   .tools { gap: var(--sm); }
   .fixes .action-dock { display: flex; }

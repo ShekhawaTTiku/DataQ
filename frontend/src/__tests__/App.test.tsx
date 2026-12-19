@@ -147,7 +147,7 @@ describe("App strict step locking and defaults", () => {
     await user.click(screen.getByRole("button", { name: /Sales orders/ }));
     await screen.findByRole("heading", { name: "Dataset profile" });
     expect(screen.getByRole("heading", { name: "Dataset profile" })).toHaveFocus();
-    expect(document.title).toBe("Dataset profile | DataGrade");
+    expect(document.title).toBe("Dataset profile | DataQ");
   });
 
   it("blocks forward step skipping, defaults primary key to None, and unlocks completed steps for back/forward travel", async () => {

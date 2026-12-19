@@ -1,5 +1,5 @@
 @echo off
-title DataGrade
+title DataQ
 setlocal
 cd /d "%~dp0"
 py -3.11 -m backend.demo

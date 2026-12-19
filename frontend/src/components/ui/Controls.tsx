@@ -41,7 +41,7 @@ export function Alert({ kind, children, action }: {
 export function RequestError({ message, children }: { message: string; children?: ReactNode }) {
   const offline = /failed to fetch|networkerror|load failed|network request failed/i.test(message);
   return <Alert kind="error" key={message}>{offline
-    ? "DataGrade lost its connection to the server. Check that the server is running and try again."
+    ? "DataQ lost its connection to the server. Check that the server is running and try again."
     : <>{message}{/[.!?]$/.test(message) ? " " : ". "}{children}</>}
   </Alert>;
 }

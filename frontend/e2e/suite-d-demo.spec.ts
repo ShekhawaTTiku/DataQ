@@ -21,7 +21,7 @@ test("standalone demo runs clean and defective orders, then retrieves the approv
   const monitor = attachRuntimeMonitors(page);
   await page.goto("/");
   ensureArtifactsDir();
-  await page.getByRole("img", {name:"DataGrade"}).screenshot({
+  await page.getByRole("img", {name:"DataQ"}).screenshot({
     path: path.join(TEST_ARTIFACTS_DIR, "app-mark.png"), omitBackground: true,
   });
   for (const [file, key, expected] of [

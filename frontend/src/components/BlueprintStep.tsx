@@ -200,7 +200,7 @@ export default function BlueprintStep({
       <div className="split step-actions">
         <Button onClick={onBack}>Back to context</Button>
         <div className="action-dock">
-          {isSumValid ? <span className="detail">DataGrade runs these checks locally.</span> :
+          {isSumValid ? <span className="detail">DataQ runs these checks locally.</span> :
             <span className="detail">Weights must total 100%.</span>}
           <Button ref={scoreAction} variant="primary" onClick={onRunScore} disabled={!isSumValid}
             aria-describedby={!isSumValid ? "weight-reason" : undefined} busyLabel={isScoring ? "Scoring dataset…" : undefined}>Run quality checks</Button>

@@ -30,7 +30,7 @@ const component = ([key, [kind, label]]) => {
 };
 const rules = section("Do's and Don'ts").split("\n").map(l=>l.replace(/^- /,""));
 const output = {
-  schemaVersion:2, generatedAt:new Date().toISOString(), title:"DataGrade design system",
+  schemaVersion:2, generatedAt:new Date().toISOString(), title:"DataQ design system",
   extensions:{
     colorMeta:entries(colors,(key,canonical)=>({role:role(key),displayName:named(key),canonical, tonalRamp:(ramps[key]??[key]).map(k=>colors[k])})),
     typographyMeta:entries(typography,(name,style)=>({displayName:named(name),purpose:style.fontFamily + " at " + style.fontSize})),

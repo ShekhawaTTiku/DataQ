@@ -10,7 +10,7 @@ import "./components/results.css";
 import "./components/planning.css";
 import "./components/upload.css";
 import "./shell.css";
-import mark from "./datagrade.svg";
+import mark from "./dataq.svg";
 import { fetchHealth, generateBlueprint, runQualityScore, selectDatasetSheet, uploadDataset } from "./api";
 import BlueprintStep from "./components/BlueprintStep";
 import ContextStep from "./components/ContextStep";
@@ -79,7 +79,7 @@ export default function App() {
 
   useEffect(() => {
     const page = step === 1 && dataset ? "Dataset profile" : STEPS[step - 1].title;
-    document.title = `${page} | DataGrade`;
+    document.title = `${page} | DataQ`;
   }, [step, dataset]);
 
   useEffect(() => {
@@ -261,9 +261,9 @@ export default function App() {
     <>
       <a className="skip-link" href="#workspace">Skip to workspace</a>
       <header className="app-header container-page split">
-        <div className="brand">
-          <img src={mark} width="32" height="32" alt="DataGrade" />
-          <span aria-hidden="true">DataGrade</span>
+        <div className="brand" role="img" aria-label="DataQ">
+          <img src={mark} width="32" height="32" alt="" />
+          <span className="wordmark">Data<span className="brand-q">Q</span></span>
         </div>
         <div className="tools">
           <span role="status" className={"connection detail" + (cloudEnabled ? " cloud" : "")}>{status}</span>
@@ -271,14 +271,14 @@ export default function App() {
         </div>
       </header>
       <StepBar step={step} available={available} busy={isBusy} onStep={navigate} />
-      <Dialog title="How DataGrade works" ref={help}>
+      <Dialog title="How DataQ works" ref={help}>
         <HelpContent health={health} unavailable={!!healthError}/>
       </Dialog>
 
       <span className="sr-only" role="status">{pending}</span>
       <main id="workspace" ref={workspace} tabIndex={-1} className="container-page workspace">
         {healthError && <Alert kind="error" action={<Button onClick={() => window.location.reload()}>Refresh this page</Button>}>
-          DataGrade can’t reach the server. Start the app and refresh this page.
+          DataQ can’t reach the server. Start the app and refresh this page.
         </Alert>}
         {dataset && (step === 2 || step === 3) && <div className="file-heading">
           <FileContext name={dataset.filename} rows={dataset.row_count} columns={dataset.col_count}

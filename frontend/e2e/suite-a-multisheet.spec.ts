@@ -34,7 +34,7 @@ test.describe("Suite A — All 9 Sheets of Data Sample.xlsx", () => {
     // Use the real local planner and real score API on every worksheet.
 
     await page.goto("/");
-    await expect(page.getByText(/^DataGrade$/i)).toBeVisible();
+    await expect(page.getByRole("img",{name:"DataQ"})).toBeVisible();
 
     const fileInput = page.locator('input[type="file"]');
     await fileInput.setInputFiles(DATA_SAMPLE_XLSX);
