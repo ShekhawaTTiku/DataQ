@@ -1,0 +1,8 @@
+[hidden] { display:none !important }
+.history { overflow-wrap:anywhere }
+.history .selected { background:var(--mark-wash) }
+.history .filters label { width:min(100%,15rem) }
+.history li .button { white-space:normal; text-align:left; overflow-wrap:anywhere }
+@container app (width < 23rem) {
+  .history .actions, .analytics .actions { display:grid; grid-template-columns:minmax(0,1fr) }
+}

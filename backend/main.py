@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from typing import Literal
-from backend import reports, analytics, rules, templates
+from backend import history, reports, analytics, rules, templates
 from backend.schemas import TemplatePage, TemplateDetail, TemplateMatch
 from backend.schemas import AnalyticsPage, AnalyticsSnapshot
 from fastapi import Query, Depends, FastAPI, File, HTTPException, Response, UploadFile
@@ -66,6 +66,8 @@ app = FastAPI(
     version="1.0.1",
     lifespan=lifespan,
 )
+
+app.include_router(history.router)
 
 app.add_middleware(
     CORSMiddleware,

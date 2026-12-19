@@ -1,3 +1,4 @@
+import {HistoryView} from "./components/HistoryView";
 import type {Choice} from "./components/TemplatePicker";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./components/ui/Button";
@@ -38,6 +39,9 @@ const INITIAL_QUESTIONNAIRE: ContextQuestionnaire = {
 };
 
 export default function App() {
+  const [history,browse]=useState(false);
+  const historyButton=useRef<HTMLButtonElement>(null);
+  const scroll=useRef(0);
   const [step, setStep] = useState<number>(1);
   const navigate = (next: number) => {
     if (step !== next) void travel("m4", () => setStep(next), next < step);
@@ -276,16 +280,23 @@ export default function App() {
         </div>
         <div className="tools">
           <span role="status" className={"connection detail" + (cloudEnabled ? " cloud" : "")}>{status}</span>
+          {!history&&<Button disabled={isBusy} ref={historyButton} onClick={()=>{scroll.current=window.scrollY;browse(true)}}>History</Button>}
           <Button aria-haspopup="dialog" onClick={() => help.current?.showModal()}>Help</Button>
         </div>
       </header>
-      <StepBar step={step} available={available} busy={isBusy} onStep={navigate} />
+      {!history&&<StepBar step={step} available={available} busy={isBusy} onStep={navigate} />}
       <Dialog title="How DataQ works" ref={help}>
         <HelpContent health={health} unavailable={!!healthError}/>
       </Dialog>
 
       <span className="sr-only" role="status">{pending}</span>
       <main id="workspace" ref={workspace} tabIndex={-1} className="container-page workspace">
+        {history&&<HistoryView back={()=>{
+          browse(false);
+          document.title=(step===1&&dataset?"Dataset profile":STEPS[step-1].title)+" | DataQ";
+          requestAnimationFrame(()=>{historyButton.current?.focus({preventScroll:true});window.scrollTo(0,scroll.current)});
+        }}/>}
+        <div hidden={history} ref={el=>el?.toggleAttribute("inert",history)}>
         {healthError && <Alert kind="error" action={<Button onClick={() => window.location.reload()}>Refresh this page</Button>}>
           DataQ can’t reach the server. Start the app and refresh this page.
         </Alert>}
@@ -375,6 +386,7 @@ export default function App() {
             onAnalyzeNew={handleReset}
           />
         )}
+        </div>
         </div>
       </main>
     </>
