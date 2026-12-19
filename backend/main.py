@@ -63,7 +63,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="DataQ",
-    version="1.0.1",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
