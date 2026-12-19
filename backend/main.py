@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from backend import analytics, rules
+from backend import analytics, rules, templates
+from backend.schemas import TemplatePage, TemplateDetail, TemplateMatch
 from backend.schemas import AnalyticsPage, AnalyticsSnapshot
 from fastapi import Query, Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -539,6 +540,8 @@ def _save_run(
         db.add(db_run)
         db.flush()
         summary = run_details(db_run, config.filename)
+        if config.evidence and config.evidence.template:
+            summary.update(template_id=config.evidence.template.template_id, template_version=config.evidence.template.version)
         summary["analytics_json"] = analytics_json
         summary["health_status"] = score_output["health_status"]
         summary["comparison_hash"] = comparison_hash(config, score_output["dimensions"],
@@ -583,6 +586,7 @@ def get_quality_run(
             summary = RunSummary(
                 run_id=run.id, dataset_id=dataset_id, blueprint_id=run.blueprint_id,
                 created_at=run.created_at.replace(tzinfo=timezone.utc).isoformat(),
+                template=config.evidence.template if config and config.evidence else None,
                 kind=detail.kind, filename=detail.filename, sheet=detail.sheet,
                 row_count=detail.row_count, col_count=detail.col_count, source_key=detail.source_key,
                 schema_hash=detail.schema_hash, comparison_hash=detail.comparison_hash,
@@ -732,6 +736,67 @@ def _current(db, dataset_id, token):
 def revise_blueprint(dataset_id: str, blueprint_id: str, payload: rules.Revision,
                      db: Session = Depends(get_db)) -> BlueprintResponse:
     return rules.revise(db,_current(db,dataset_id,payload.profile_id),blueprint_id,payload)
+
+
+def _save_template(db,payload,tid=None):
+    db.execute(text("BEGIN IMMEDIATE"))
+    report = get_quality_run(payload.dataset_id,payload.run_id,db)
+    config = report.approved_config
+    if config and not config.evidence and report.run_summary and report.run_summary.schema_hash:
+        raise HTTPException(409,"Approval evidence is missing. Score again before saving.")
+    if config and config.evidence and _approval_hash(config)!=config.evidence.approval_hash:
+        raise HTTPException(409,"Approval changed. Score again before saving.")
+    return templates.save(db,report,payload,tid)
+
+
+@app.post("/api/templates")
+def create_template(payload: templates.Create,db: Session = Depends(get_db)) -> TemplateDetail:
+    return _save_template(db,payload)
+
+
+@app.post("/api/templates/{template_id}/versions")
+def append_template(template_id: str,payload: templates.Append,db: Session = Depends(get_db)) -> TemplateDetail:
+    return _save_template(db,payload,template_id)
+
+
+@app.get("/api/templates")
+def list_templates(q: str = Query("",max_length=100), cursor: str | None = None,
+                   limit: int = Query(25,ge=1,le=100), db: Session = Depends(get_db)) -> TemplatePage:
+    return templates.listing(db,q,cursor,limit)
+
+
+@app.get("/api/templates/{template_id}/versions")
+def template_versions(template_id: str,cursor: str | None = None,limit: int = Query(25,ge=1,le=100),
+                      db: Session = Depends(get_db)) -> TemplatePage:
+    return templates.listing(db,"",cursor,limit,template_id)
+
+
+@app.get("/api/templates/{template_id}/versions/{version}")
+def template_version(template_id: str,version: int,db: Session = Depends(get_db)) -> TemplateDetail:
+    return templates.detail(db,template_id,version)
+
+
+@app.post("/api/datasets/{dataset_id}/template-match")
+def template_match(dataset_id: str,payload: templates.Selection,db: Session = Depends(get_db)) -> TemplateMatch:
+    dataset = db.get(Dataset,dataset_id)
+    if not dataset:
+        raise HTTPException(404,"Dataset not found.")
+    if _profile_token(db,dataset_id)!=payload.profile_id:
+        raise HTTPException(409,"Profile changed. Review the active worksheet.")
+    return templates.match(db,dataset,payload)
+
+
+@app.post("/api/datasets/{dataset_id}/apply-template")
+def apply_template(dataset_id: str,payload: templates.Apply,db: Session = Depends(get_db)) -> BlueprintResponse:
+    dataset = _current(db,dataset_id,payload.profile_id)
+    _validate_columns(payload.questionnaire,json.loads(dataset.profile_json))
+    return templates.apply(db,dataset,payload)
+
+
+@app.delete("/api/templates/{template_id}")
+def delete_template(template_id: str,expected_version: int = Query(ge=1),db: Session = Depends(get_db)):
+    db.execute(text("BEGIN IMMEDIATE"))
+    return templates.remove(db,template_id,expected_version)
 
 
 # === Single-Command Demo Mode: Optional Compiled Frontend Static Serving ===

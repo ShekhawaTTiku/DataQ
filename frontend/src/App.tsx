@@ -1,3 +1,4 @@
+import type {Choice} from "./components/TemplatePicker";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./components/ui/Button";
 import { Alert, Dialog } from "./components/ui/Controls";
@@ -47,6 +48,8 @@ export default function App() {
 
   const [dataset, setDataset] = useState<DatasetUploadResponse | null>(null);
   const [questionnaire, setQuestionnaire] = useState<ContextQuestionnaire>(INITIAL_QUESTIONNAIRE);
+  const [before,setBefore]=useState<ContextQuestionnaire>();
+  const [choice,pick]=useState<Choice>();
   const [useCloud, setUseCloud] = useState(false);
   const [plannedContext, setPlannedContext] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<BlueprintResponse | null>(null);
@@ -103,6 +106,7 @@ export default function App() {
 
   const applyNewProfileState = (res: DatasetUploadResponse) => {
     setDataset(res);
+    setBefore(undefined);pick(undefined);
     setUseCloud(false);
     setMaxReachedStep(1);
     setStep(1);
@@ -164,7 +168,7 @@ export default function App() {
 
   const cloudAvailable = Boolean(health?.gemini_configured || health?.groq_configured);
   const cloudEnabled = cloudAvailable && useCloud;
-  const contextKey = JSON.stringify([getNormalizedQuestionnaire(), cloudEnabled]);
+  const contextKey = JSON.stringify([getNormalizedQuestionnaire(), cloudEnabled,dataset?.profile_id,!!before,choice?.match.template.template_id,choice?.match.template.version,choice?.ack]);
   const planMatches = contextKey === plannedContext;
 
   const invalidateReport = () => {
@@ -179,7 +183,11 @@ export default function App() {
     setScoreError(null);
     setIsPlanning(true);
     try {
-      const res = dataset.profile_id
+      if(before&&!choice)return;
+      const res = before&&choice?await post<BlueprintResponse>(datasetPath(dataset.dataset_id)+"/apply-template",{
+        profile_id:dataset.profile_id,template_id:choice.match.template.template_id,version:choice.match.template.version,
+        acknowledge_type_changes:choice.ack,questionnaire:getNormalizedQuestionnaire()
+      }):dataset.profile_id
         ? await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire(), cloudEnabled, dataset.profile_id)
         : cloudEnabled
         ? await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire())
@@ -226,6 +234,7 @@ export default function App() {
   const handleReset = () => {
     setPlannedContext(null);
     setDataset(null);
+    setBefore(undefined);pick(undefined);
     setUseCloud(false);
     setMaxReachedStep(1);
     setQuestionnaire(INITIAL_QUESTIONNAIRE);
@@ -312,7 +321,16 @@ export default function App() {
             cloudAvailable={cloudAvailable}
             health={health}
             useCloud={cloudEnabled}
-            onCloudChange={setUseCloud}
+            templateMode={!!before} choice={choice}
+            onTemplate={()=>{setBefore(questionnaire);setUseCloud(false)}}
+            pick={next=>{
+              if(next?.match!==choice?.match)setQuestionnaire(next?.match.template.questionnaire??before??questionnaire);
+              pick(next);
+            }}
+            onCloudChange={enabled=>{
+              if(before)setQuestionnaire(before);
+              setBefore(undefined);pick(undefined);setUseCloud(enabled);
+            }}
             contextChanged={blueprint !== null && !planMatches}
             error={planError}
             onChange={setQuestionnaire}

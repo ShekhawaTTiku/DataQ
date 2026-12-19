@@ -4,7 +4,12 @@ import { Button } from "./ui/Button";
 import { Disclosure, Field, Ledger, RequestError } from "./ui/Controls";
 import { providers } from "./Method";
 
+import {TemplatePicker,type Choice} from "./TemplatePicker";
 interface ContextStepProps {
+  templateMode?:boolean;
+  choice?:Choice;
+  onTemplate?:()=>void;
+  pick?:(c?:Choice)=>void;
   health?: HealthResponse | null;
   dataset: DatasetUploadResponse;
   questionnaire: ContextQuestionnaire;
@@ -39,10 +44,11 @@ const FRESHNESS_OPTIONS: { value: FreshnessOption; label: string; hint: string }
 
 
 export default function ContextStep({
-  dataset, health, questionnaire, isPlanning, useCloud = false, cloudAvailable = false,
+  templateMode,choice,onTemplate,pick,dataset, health, questionnaire, isPlanning, useCloud = false, cloudAvailable = false,
   onCloudChange, contextChanged = false, error, onChange, onBack, onSubmit,
 }: ContextStepProps) {
   const [purposeError, setPurposeError] = useState<string | null>(null);
+  const ready=!templateMode||(choice?.match.can_apply&&(!choice.match.type_changes.length||choice.ack));
   const isCompulsoryValid =
     questionnaire.business_domain.trim().length > 0 &&
     questionnaire.business_purpose.trim().length > 0;
@@ -74,7 +80,7 @@ export default function ContextStep({
   return (
     <form className="context-form" onSubmit={event => {
       event.preventDefault();
-      if (!isPlanning && isCompulsoryValid) onSubmit();
+      if (!isPlanning && ready && isCompulsoryValid) onSubmit();
     }}>
       <h1 tabIndex={-1}>Dataset context</h1>
       <fieldset disabled={isPlanning} data-testid="context-card">
@@ -88,7 +94,7 @@ export default function ContextStep({
             <fieldset className="plan-mode">
               <legend className="title">Planning</legend>
               <label className="check-label">
-                <input type="radio" name="planning" checked={!useCloud} onChange={() => onCloudChange?.(false)}/>
+                <input type="radio" name="planning" checked={!useCloud&&!templateMode} onChange={() => onCloudChange?.(false)}/>
                 Plan on this computer
               </label>
               <label className="check-label">
@@ -96,12 +102,15 @@ export default function ContextStep({
                   checked={useCloud} disabled={!cloudAvailable} onChange={() => onCloudChange?.(true)}/>
                 Plan with a cloud model
               </label>
+              {dataset.profile_id&&onTemplate&&<label className="check-label">
+                <input type="radio" name="planning" checked={!!templateMode} onChange={onTemplate}/>Use saved template
+              </label>}
               {useCloud && <Ledger className="planner-data" label="Data shared with the planner">
                 <tbody>
                   <tr><th scope="row">Sent</th><td><span className="data">{dataset.col_count.toLocaleString()}</span> column names,
                     their inferred types, null and unique counts and percentages, table size{" "}
                     (<span className="data">{dataset.row_count.toLocaleString()} rows, {dataset.col_count.toLocaleString()} columns</span>) and your answers.</td></tr>
-                  <tr><th scope="row">Never sent</th><td>Cell values, previews, minimum and maximum values, file or worksheet names.</td></tr>
+                  <tr><th scope="row">Never sent</th><td>Cell values, previews, minimum and maximum values, file or worksheet names. Analytics, outliers, analyst rules, templates and history stay local.</td></tr>
                 </tbody>
               </Ledger>}
               <p className="detail" id="mode-hint">
@@ -111,6 +120,7 @@ export default function ContextStep({
             </fieldset>
           </aside>
           <div className="work questions">
+            {templateMode&&pick&&<TemplatePicker dataset={dataset} choice={choice} pick={pick}/>}
             <div className="split">
               <h2 className="title">Required</h2>
               <span role="status" className="detail">{isCompulsoryValid ? "Required fields complete" : "Two required fields"}</span>
@@ -202,8 +212,8 @@ export default function ContextStep({
         <Button onClick={onBack} disabled={isPlanning}>Back to profile</Button>
         <div className="action-dock">
           {!isCompulsoryValid && <p id="context-reason" className="detail">Choose a domain and enter a purpose to continue.</p>}
-          <Button variant="primary" type="submit" disabled={!isCompulsoryValid} aria-describedby={isCompulsoryValid ? undefined : "context-reason"}
-            busyLabel={isPlanning ? "Creating blueprint…" : undefined}>{useCloud ? "Generate AI scoring blueprint" : "Generate local blueprint"}</Button>
+          <Button variant="primary" type="submit" disabled={!isCompulsoryValid||!ready||isPlanning} aria-describedby={isCompulsoryValid ? undefined : "context-reason"}
+            busyLabel={isPlanning ? "Creating blueprint…" : undefined}>{templateMode?"Apply template":useCloud ? "Generate AI scoring blueprint" : "Generate local blueprint"}</Button>
         </div>
       </div>
     </form>
