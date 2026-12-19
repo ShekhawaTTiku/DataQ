@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from backend import analytics, rules, templates
+from typing import Literal
+from backend import reports, analytics, rules, templates
 from backend.schemas import TemplatePage, TemplateDetail, TemplateMatch
 from backend.schemas import AnalyticsPage, AnalyticsSnapshot
 from fastapi import Query, Depends, FastAPI, File, HTTPException, Response, UploadFile
@@ -791,6 +792,14 @@ def apply_template(dataset_id: str,payload: templates.Apply,db: Session = Depend
     dataset = _current(db,dataset_id,payload.profile_id)
     _validate_columns(payload.questionnaire,json.loads(dataset.profile_json))
     return templates.apply(db,dataset,payload)
+
+
+@app.get("/api/datasets/{dataset_id}/runs/{run_id}/report")
+def export_report(dataset_id: str,run_id: str,format: Literal["pdf","html","xlsx"],db: Session = Depends(get_db)):
+    report = get_quality_run(dataset_id,run_id,db)
+    raw = getattr(db.get(RunDetails,run_id),"analytics_json",None)
+    db.rollback()
+    return reports.download(report,raw,format)
 
 
 @app.delete("/api/templates/{template_id}")

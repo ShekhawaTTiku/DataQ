@@ -112,7 +112,7 @@ for (const [width,height] of [[1440,900],[1024,768],[768,1024],[390,844],[320,56
       await inspect("Dashboard");
       await b("Completeness").click();
       await page.locator(".unassessed summary").click();
-      await page.locator(".settings summary").click();
+      await page.locator(".settings > summary").click();
       await inspect("Evidence");
       await expect(page.locator(".fix-list input:checked")).toHaveCount(0);
       await page.locator(".fix-list input").first().check();
