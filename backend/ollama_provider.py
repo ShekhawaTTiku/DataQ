@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Literal
@@ -21,10 +22,16 @@ import httpx
 from pydantic import ValidationError
 
 from backend.llm_service import LLMProvider, SYSTEM_PROMPT
-from backend.ollama_evidence import PreparedLocalEvidence, validate_prepared_local_evidence
+from backend.ollama_evidence import (
+    MAX_USER_BYTES,
+    PreparedLocalEvidence,
+    validate_prepared_local_evidence,
+)
 from backend.ollama_prompt import (
+    MAX_CORRECTION_SYSTEM_BYTES,
     assert_plain_json_tree as _assert_plain_json_tree,
     build_offline_1c_system_prompt,
+    build_offline_1d_correction_system_prompt,
     build_offline_response_schema,
     build_offline_system_prompt,
     encode_strict_json_bytes as _encode_strict_json_bytes,
@@ -898,6 +905,24 @@ class OllamaProvider(LLMProvider):
 
     def generate_with_evidence(self, prepared: PreparedLocalEvidence) -> BlueprintLLMOutput:
         """Generate a strict blueprint from a validated Wave 1C prepared evidence packet."""
+        blueprint, _ = self._generate_evidence_with_metrics(prepared)
+        return blueprint
+
+    def generate_correction_with_evidence(
+        self,
+        prepared: PreparedLocalEvidence,
+        error_codes: Sequence[str],
+    ) -> BlueprintLLMOutput:
+        """Generate a single bounded correction blueprint using allowlisted error codes only."""
+        blueprint, _ = self._generate_evidence_with_metrics(prepared, correction_codes=error_codes)
+        return blueprint
+
+    def _generate_evidence_with_metrics(
+        self,
+        prepared: PreparedLocalEvidence,
+        *,
+        correction_codes: Sequence[str] | None = None,
+    ) -> tuple[BlueprintLLMOutput, dict[str, Any]]:
         compact_payload = ""
         strict_columns: set[str] | None = None
         prep_failed = False
@@ -910,12 +935,40 @@ class OllamaProvider(LLMProvider):
                 "invalid_response",
                 "Prepared local evidence failed validation.",
             ) from None
-        return self._generate_validated(
+
+        system_prompt = ""
+        if correction_codes is None:
+            system_prompt = build_offline_1c_system_prompt()
+        else:
+            code_failed = False
+            try:
+                system_prompt = build_offline_1d_correction_system_prompt(correction_codes)
+                sys_bytes = len(system_prompt.encode("utf-8", errors="strict"))
+                user_bytes = len(compact_payload.encode("utf-8", errors="strict"))
+                if sys_bytes > MAX_CORRECTION_SYSTEM_BYTES or user_bytes > MAX_USER_BYTES:
+                    code_failed = True
+            except Exception:
+                code_failed = True
+            if code_failed or not system_prompt:
+                raise OllamaError(
+                    "invalid_response",
+                    "Correction error codes failed validation or budget check.",
+                ) from None
+
+        metrics: dict[str, Any] = {
+            "prompt_eval_count": None,
+            "eval_count": None,
+            "done": None,
+            "done_reason": None,
+        }
+        blueprint = self._generate_validated(
             compact_payload,
-            system_prompt=build_offline_1c_system_prompt(),
+            system_prompt=system_prompt,
             response_format=build_offline_response_schema(),
             strict_columns=strict_columns,
+            metrics_out=metrics,
         )
+        return blueprint, metrics
 
     def _generate_validated(
         self,
@@ -924,6 +977,7 @@ class OllamaProvider(LLMProvider):
         system_prompt: str,
         response_format: dict[str, Any],
         strict_columns: set[str] | None,
+        metrics_out: dict[str, Any] | None = None,
     ) -> BlueprintLLMOutput:
         if not _INFERENCE_LOCK.acquire(blocking=False):
             raise OllamaError("busy", "Another local Ollama generation is already in progress.")
@@ -975,6 +1029,21 @@ class OllamaProvider(LLMProvider):
                     http_error_code="invalid_response",
                     not_found_code="model_unavailable",
                 )
+            if metrics_out is not None and isinstance(chat_payload, dict):
+                pec = chat_payload.get("prompt_eval_count")
+                ec = chat_payload.get("eval_count")
+                done_val = chat_payload.get("done")
+                raw_reason = chat_payload.get("done_reason")
+                metrics_out["prompt_eval_count"] = pec if type(pec) is int else None
+                metrics_out["eval_count"] = ec if type(ec) is int else None
+                metrics_out["done"] = done_val if type(done_val) is bool else None
+                if raw_reason in ("stop", "length", "load", "unload"):
+                    metrics_out["done_reason"] = raw_reason
+                elif raw_reason is not None:
+                    metrics_out["done_reason"] = "other"
+                else:
+                    metrics_out["done_reason"] = None
+
             blueprint: BlueprintLLMOutput | None = None
             draft_rejected_msg: str | None = None
             try:

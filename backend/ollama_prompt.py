@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+from collections.abc import Sequence
 from typing import Any, get_args
 
 from backend.schemas import (
@@ -28,8 +29,36 @@ from backend.schemas import (
 
 PROMPT_VERSION = "offline-1b-v1"
 PROMPT_VERSION_1C = "offline-1c-v1"
+PROMPT_VERSION_1D_CORRECTION = "offline-1d-correction-v1"
 CATALOGUE_VERSION = "rule-catalogue-v1"
 EVIDENCE_SCHEMA_VERSION = "offline-evidence-v1"
+
+MAX_CORRECTION_CODES = 12
+MAX_CORRECTION_SYSTEM_BYTES = 3840
+
+ALLOWED_CORRECTION_CODES: frozenset[str] = frozenset(
+    {
+        "draft_rejected",
+        "weights_not_100",
+        "weights_zero_total",
+        "weights_on_unavailable",
+        "missing_freshness_priority",
+        "missing_validity_rule",
+        "missing_consistency_rule",
+        "missing_accuracy_range",
+        "missing_accuracy_list",
+        "missing_positive_strictness",
+        "wrong_comparison_direction",
+        "incomplete_allowed_values",
+        "contradictory_rules",
+        "duplicate_rules",
+        "rule_cap_exceeded",
+        "unrequested_rule_removed",
+        "exception_conflict_removed",
+        "implicit_validity_displaced",
+        "unintended_text_ordering",
+    }
+)
 
 ALLOWED_INFERRED_TYPES = frozenset(get_args(ColumnIdentity.model_fields["inferred_type"].annotation))
 _PAYLOAD_TOP_KEYS = frozenset({"dataset_summary", "columns", "questionnaire"})
@@ -89,11 +118,16 @@ _ALLOWED_LIST_MAX_ITEMS = 200
 _ALLOWED_LIST_MAX_CHARS = 200
 
 __all__ = [
+    "ALLOWED_CORRECTION_CODES",
     "CATALOGUE_VERSION",
+    "MAX_CORRECTION_CODES",
+    "MAX_CORRECTION_SYSTEM_BYTES",
     "PROMPT_VERSION",
     "PROMPT_VERSION_1C",
+    "PROMPT_VERSION_1D_CORRECTION",
     "assert_plain_json_tree",
     "build_offline_1c_system_prompt",
+    "build_offline_1d_correction_system_prompt",
     "build_offline_response_schema",
     "build_offline_system_prompt",
     "build_rule_catalogue",
@@ -309,6 +343,44 @@ def build_offline_1c_system_prompt() -> str:
         "Output must use exact column names from columns[i][0], never indices or tuples.",
     ]
     return "\n".join([*base_lines, *addendum])
+
+
+def build_offline_1d_correction_system_prompt(error_codes: Sequence[str]) -> str:
+    """Assemble the bounded Wave 1D correction system prompt using only allowlisted codes.
+
+    Never echoes raw model responses, free-form error text, or data samples.
+    """
+    if isinstance(error_codes, (str, bytes)) or not isinstance(error_codes, Sequence):
+        raise ValueError("Correction error codes must be a sequence of allowlisted strings.")
+    if not error_codes:
+        raise ValueError("At least one allowlisted correction code is required.")
+    if len(error_codes) > MAX_CORRECTION_CODES:
+        raise ValueError("Correction error code count exceeded limit.")
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for code in error_codes:
+        if type(code) is not str or code not in ALLOWED_CORRECTION_CODES:
+            raise ValueError("Unsupported correction error code.")
+        if code not in seen:
+            seen.add(code)
+            cleaned.append(code)
+    cleaned.sort()
+
+    base_lines = build_offline_1c_system_prompt().split("\n")
+    base_lines[0] = (
+        f"Data Quality Blueprint Planner ({PROMPT_VERSION_1D_CORRECTION}/{CATALOGUE_VERSION}). "
+        "Metadata and masked aggregate observations only; no raw rows."
+    )
+    codes_csv = ",".join(cleaned)
+    correction_lines = [
+        f"Correction attempt (1 of 1). Re-verify the original metadata and constraints above; return a complete strict JSON blueprint fixing these issue codes: {codes_csv}.",
+        "Keep exact column names, finite weights 0-100 summing to 100 (positive timeliness for active freshness, 0 for unavailable dims), no duplicate/contradictory/unrequested rules, and respect all explicit exceptions.",
+    ]
+    prompt = "\n".join([*base_lines, *correction_lines])
+    if len(prompt.encode("utf-8", errors="strict")) > MAX_CORRECTION_SYSTEM_BYTES:
+        raise ValueError("Correction system prompt exceeded byte budget.")
+    return prompt
 
 
 def _close_schema_objects(node: Any) -> Any:
