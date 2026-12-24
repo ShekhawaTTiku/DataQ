@@ -4,13 +4,27 @@ import type {
   ContextQuestionnaire,
   DatasetUploadResponse,
   HealthResponse,
+  OfflineReview,
   QualityReportResponse,
   ScoreRequest,
 } from "./types";
 
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function checkResponse(response: Response): Promise<void> {
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
+    let code: string | undefined;
     try {
       const payload = await response.json();
       if (typeof payload?.detail === "string") {
@@ -18,10 +32,13 @@ async function checkResponse(response: Response): Promise<void> {
       } else if (Array.isArray(payload?.detail)) {
         detail = payload.detail.map((item: { msg?: string }) => item.msg || "Validation error").join("; ");
       }
+      if (typeof payload?.code === "string") {
+        code = payload.code;
+      }
     } catch {
       // Fallback to status message if response is non-JSON
     }
-    throw new Error(detail);
+    throw new ApiError(detail, response.status, code);
   }
 }
 
@@ -75,13 +92,57 @@ export async function generateBlueprint(
   return handleJsonResponse<BlueprintResponse>(res);
 }
 
+export async function generateOfflineBlueprint(
+  datasetId: string,
+  questionnaire: ContextQuestionnaire,
+  profileId: string,
+  signal?: AbortSignal
+): Promise<BlueprintResponse> {
+  const query = new URLSearchParams({
+    mode: "offline",
+    use_cloud: "false",
+    expected_profile_id: profileId,
+  });
+  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/blueprint?${query}`, {
+    method: "POST",
+    signal,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(questionnaire),
+  });
+  return handleJsonResponse<BlueprintResponse>(res);
+}
+
+export async function previewOfflineBlueprint(
+  datasetId: string,
+  blueprintId: string,
+  payload: ScoreRequest,
+  signal?: AbortSignal
+): Promise<OfflineReview> {
+  const res = await fetch(
+    `/api/datasets/${encodeURIComponent(datasetId)}/blueprints/${encodeURIComponent(blueprintId)}/preview`,
+    {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleJsonResponse<OfflineReview>(res);
+}
+
 export async function runQualityScore(
   datasetId: string,
-  payload: ScoreRequest
+  payload: ScoreRequest,
+  options?: { offlineReviewFingerprint?: string; signal?: AbortSignal }
 ): Promise<QualityReportResponse> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (options?.offlineReviewFingerprint) {
+    headers["X-DataQ-Offline-Review"] = options.offlineReviewFingerprint;
+  }
   const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/score`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    signal: options?.signal,
+    headers,
     body: JSON.stringify(payload),
   });
   return handleJsonResponse<QualityReportResponse>(res);
