@@ -179,7 +179,7 @@ _NO_VALIDATE_PATTERNS = (
         re.I,
     ),
     re.compile(
-        r"^(.+?)\s+(?:must|should|shall|need)\s+not\s+be\s+(?:validated|verified|checked|enforced)(?:\s+as\s+.+)?$",
+        r"^(.+?)\s+(?:must|should|shall|need)\s+not\s+be\s+(?:validated|verified|checked|enforced)(?:\s+(?:as|for)\s+(.+))?$",
         re.I,
     ),
     re.compile(
@@ -375,6 +375,45 @@ _TIME_CONTEXT_TOKENS = frozenset(
     {"time", "dur", "duration", "cycle", "wait", "elapsed", "response", "resolution", "latency", "age", "delay"}
 )
 
+_MEASURE_CONTEXT_FAMILIES: dict[str, str] = {
+    "volume": "volume",
+    "vol": "volume",
+    "capacity": "volume",
+    "liquid": "volume",
+    "fluid": "volume",
+    "fuel": "volume",
+    "tank": "volume",
+    "dose": "volume",
+    "dosage": "volume",
+    "flow": "volume",
+    "mass": "mass",
+    "weight": "mass",
+    "wt": "mass",
+    "load": "mass",
+    "payload": "mass",
+    "cargo": "mass",
+    "length": "length",
+    "len": "length",
+    "dist": "length",
+    "distance": "length",
+    "height": "length",
+    "width": "length",
+    "depth": "length",
+    "radius": "length",
+    "diameter": "length",
+    "elevation": "length",
+    "altitude": "length",
+    "span": "length",
+    "perimeter": "length",
+    "offset": "length",
+    "temp": "temperature",
+    "temperature": "temperature",
+    "power": "power",
+    "wattage": "power",
+    "energy": "energy",
+    **{tok: "duration" for tok in _TIME_CONTEXT_TOKENS},
+}
+
 _FORBIDDEN_COMP_PATTERNS = (
     re.compile(r"\b(.+?)\s+(?:can|may)\s+be\s+(?:below\s+or\s+above|above\s+or\s+below|less\s+or\s+greater|greater\s+or\s+less|before\s+or\s+after|after\s+or\s+before|lower\s+or\s+higher|higher\s+or\s+lower|either\s+above\s+or\s+below|either\s+below\s+or\s+above)\s+(?:the\s+)?(.+?)$", re.I),
     re.compile(r"\bdo\s+not\s+compare\s+(.+?)\s+(?:and|with|to|against|vs\.?)\s+(.+?)$", re.I),
@@ -461,6 +500,14 @@ _POSITIVE_RE = re.compile(
 )
 _MUST_NOT_BE_NEGATIVE_RE = re.compile(
     r"^(.+?)\s+(?:must\s+not|cannot|can't|should\s+not|shall\s+not)\s+be\s+(?:negative|below\s+zero|less\s+than\s+0(?:\.0+)?)$",
+    re.I,
+)
+_MUST_NOT_BE_POSITIVE_RE = re.compile(
+    r"^(.+?)\s+(?:must\s+not|cannot|can't|should\s+not|shall\s+not)\s+be\s+(?:strictly\s+)?positive$",
+    re.I,
+)
+_MUST_NOT_BE_NONNEG_RE = re.compile(
+    r"^(.+?)\s+(?:must\s+not|cannot|can't|should\s+not|shall\s+not)\s+be\s+non[- ]?negative$",
     re.I,
 )
 _MUST_NOT_BE_BLANK_RE = re.compile(
@@ -574,6 +621,12 @@ class RequirementReport:
     conflicting_req_ids: frozenset[str] = frozenset()
     no_validate_columns: frozenset[str] = frozenset()
     no_validate_formats: frozenset[ValidityFormatEnum] = frozenset()
+    no_validate_column_validity: frozenset[str] = frozenset()
+    no_validate_column_formats: frozenset[tuple[str, ValidityFormatEnum]] = frozenset()
+    no_validate_range_columns: frozenset[str] = frozenset()
+    no_validate_list_columns: frozenset[str] = frozenset()
+    no_validate_comparison_columns: frozenset[str] = frozenset()
+    forbid_positive_columns: frozenset[str] = frozenset()
     column_units: tuple[tuple[str, str, str], ...] = ()
     conflicting_unit_columns: frozenset[str] = frozenset()
 
@@ -644,6 +697,28 @@ def extract_column_unit(col_name: str) -> tuple[str, str] | None:
             return ("duration", "min")
         if tok in _MULTI_CHAR_UNITS:
             return _MULTI_CHAR_UNITS[tok]
+    context_families = {_MEASURE_CONTEXT_FAMILIES[tok] for tok in raw_tokens if tok in _MEASURE_CONTEXT_FAMILIES}
+    if context_families:
+        matched_short: set[tuple[str, str]] = set()
+        for idx, tok in enumerate(raw_tokens[1:], start=1):
+            if tok == "in" and idx != len(raw_tokens) - 1:
+                continue
+            unit = _PAREN_ONLY_UNITS.get(tok)
+            if unit is not None and unit[0] in context_families:
+                matched_short.add(unit)
+        if len(matched_short) == 1:
+            return next(iter(matched_short))
+    return None
+
+
+def _match_peer_short_unit(col_name: str, peer_family: str) -> tuple[str, str] | None:
+    """Resolve a trailing delimited short unit only when it matches an explicit peer unit family."""
+    raw_tokens = [tok for tok in re.split(r"[\s_\-/()]+", col_name.lower()) if tok]
+    if len(raw_tokens) < 2:
+        return None
+    unit = _PAREN_ONLY_UNITS.get(raw_tokens[-1])
+    if unit is not None and unit[0] == peer_family:
+        return unit
     return None
 
 
@@ -662,6 +737,10 @@ def detect_unit_conflict(
         return ("conflicting_unit", "conflicting_unit")
     u_left = units_map.get(left_col) or extract_column_unit(left_col)
     u_right = units_map.get(right_col) or extract_column_unit(right_col)
+    if u_left is not None and u_right is None:
+        u_right = _match_peer_short_unit(right_col, u_left[0])
+    elif u_right is not None and u_left is None:
+        u_left = _match_peer_short_unit(left_col, u_right[0])
     if u_left is not None and u_right is not None and u_left != u_right:
         return (u_left[1].upper(), u_right[1].upper())
     return None
@@ -943,23 +1022,184 @@ def _extract_scoped_columns(clause: str, subject_phrase: str | None, columns: li
     return _detect_mentioned_columns(clause, columns), ()
 
 
+_NO_VALIDATE_SINGLE_ASPECTS: dict[str, tuple[ValidityFormatEnum | str, ...]] = {
+    "format": ("validity",),
+    "formats": ("validity",),
+    "validity": ("validity",),
+    "type": ("validity",),
+    "types": ("validity",),
+    "syntax": ("validity",),
+    "pattern": ("validity",),
+    "email": (ValidityFormatEnum.email,),
+    "e-mail": (ValidityFormatEnum.email,),
+    "emails": (ValidityFormatEnum.email,),
+    "email address": (ValidityFormatEnum.email,),
+    "email addresses": (ValidityFormatEnum.email,),
+    "date": (ValidityFormatEnum.datetime,),
+    "dates": (ValidityFormatEnum.datetime,),
+    "datetime": (ValidityFormatEnum.datetime,),
+    "datetimes": (ValidityFormatEnum.datetime,),
+    "timestamp": (ValidityFormatEnum.datetime,),
+    "timestamps": (ValidityFormatEnum.datetime,),
+    "bool": (ValidityFormatEnum.boolean,),
+    "boolean": (ValidityFormatEnum.boolean,),
+    "booleans": (ValidityFormatEnum.boolean,),
+    "flag": (ValidityFormatEnum.boolean,),
+    "numeric": (ValidityFormatEnum.numeric,),
+    "number": (ValidityFormatEnum.numeric,),
+    "numbers": (ValidityFormatEnum.numeric,),
+    "digits": (ValidityFormatEnum.numeric,),
+    "positive": (ValidityFormatEnum.positive,),
+    "positivity": (ValidityFormatEnum.positive,),
+    "positive sign": (ValidityFormatEnum.positive,),
+    "non-negative": (ValidityFormatEnum.non_negative,),
+    "non negative": (ValidityFormatEnum.non_negative,),
+    "nonnegative": (ValidityFormatEnum.non_negative,),
+    "non-negativity": (ValidityFormatEnum.non_negative,),
+    "non negativity": (ValidityFormatEnum.non_negative,),
+    "nonnegativity": (ValidityFormatEnum.non_negative,),
+    "negativity": (ValidityFormatEnum.non_negative, ValidityFormatEnum.positive),
+    "sign": (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative),
+    "signs": (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative),
+    "non-empty": (ValidityFormatEnum.non_empty_string,),
+    "non empty": (ValidityFormatEnum.non_empty_string,),
+    "nonempty": (ValidityFormatEnum.non_empty_string,),
+    "blank": (ValidityFormatEnum.non_empty_string,),
+    "blanks": (ValidityFormatEnum.non_empty_string,),
+    "empty": (ValidityFormatEnum.non_empty_string,),
+    "null": (ValidityFormatEnum.non_empty_string,),
+    "missing": (ValidityFormatEnum.non_empty_string,),
+    "populated": (ValidityFormatEnum.non_empty_string,),
+    "range": ("range",),
+    "ranges": ("range",),
+    "bound": ("range",),
+    "bounds": ("range",),
+    "limit": ("range",),
+    "limits": ("range",),
+    "min": ("range",),
+    "max": ("range",),
+    "minimum": ("range",),
+    "maximum": ("range",),
+    "allowed values": ("allowed_values",),
+    "allowed value": ("allowed_values",),
+    "allowed list": ("allowed_values",),
+    "allowlist": ("allowed_values",),
+    "enum": ("allowed_values",),
+    "list": ("allowed_values",),
+    "categories": ("allowed_values",),
+    "category": ("allowed_values",),
+    "comparison": ("comparison",),
+    "comparisons": ("comparison",),
+    "consistency": ("comparison",),
+    "ordering": ("comparison",),
+    "order": ("comparison",),
+    "relationship": ("comparison",),
+    "relationships": ("comparison",),
+}
+
+_NO_VALIDATE_SUFFIX_RE = re.compile(
+    r"^(.+?)\s+(format|formats|validity|check|checks|validation|verification|rule|rules)$",
+    re.I,
+)
+
+
+def _normalize_aspect_phrase(raw: str) -> str:
+    cleaned = raw.strip().strip("`'\"[](){}.")
+    cleaned = re.sub(r"^(?:the|a|an|any|all|valid|strictly)\s+", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s+(?:format|formats|check|checks|validation|verification|rule|rules|values?|entries?)$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s+", " ", cleaned.strip().lower())
+    return cleaned
+
+
+def _parse_no_validate_aspects(raw: str) -> tuple[ValidityFormatEnum | str, ...] | None:
+    stripped = raw.strip().strip("`'\"[](){}.")
+    if not stripped:
+        return None
+    full_low = re.sub(r"\s+", " ", re.sub(r"^(?:the|a|an|any|all|valid|strictly)\s+", "", stripped, flags=re.I).strip().lower())
+    if full_low in _NO_VALIDATE_SINGLE_ASPECTS:
+        return _NO_VALIDATE_SINGLE_ASPECTS[full_low]
+    norm = _normalize_aspect_phrase(stripped)
+    if norm in _NO_VALIDATE_SINGLE_ASPECTS:
+        return _NO_VALIDATE_SINGLE_ASPECTS[norm]
+    if any(sep in norm for sep in (",", " or ", " and ")):
+        chunks = [c.strip() for c in re.split(r",\s*(?:or|and)\s+|,|\s+or\s+|\s+and\s+", norm) if c.strip()]
+        if chunks:
+            out: list[ValidityFormatEnum | str] = []
+            for ch in chunks:
+                ch_norm = _normalize_aspect_phrase(ch)
+                hit = _NO_VALIDATE_SINGLE_ASPECTS.get(ch) or _NO_VALIDATE_SINGLE_ASPECTS.get(ch_norm)
+                if hit is None:
+                    return None
+                for item in hit:
+                    if item not in out:
+                        out.append(item)
+            return tuple(out) if out else None
+    return None
+
+
+@dataclass(slots=True)
+class _NoValidateState:
+    whole_cols: set[str]
+    global_fmts: set[ValidityFormatEnum]
+    col_validity: set[str]
+    col_fmts: set[tuple[str, ValidityFormatEnum]]
+    range_cols: set[str]
+    list_cols: set[str]
+    comp_cols: set[str]
+    forbid_pos_cols: set[str]
+
+    @classmethod
+    def empty(cls) -> "_NoValidateState":
+        return cls(set(), set(), set(), set(), set(), set(), set(), set())
+
+    def merge(self, other: "_NoValidateState") -> None:
+        self.whole_cols.update(other.whole_cols)
+        self.global_fmts.update(other.global_fmts)
+        self.col_validity.update(other.col_validity)
+        self.col_fmts.update(other.col_fmts)
+        self.range_cols.update(other.range_cols)
+        self.list_cols.update(other.list_cols)
+        self.comp_cols.update(other.comp_cols)
+        self.forbid_pos_cols.update(other.forbid_pos_cols)
+
+
+def _apply_no_validate_aspects(
+    state: _NoValidateState,
+    col_name: str,
+    aspects: tuple[ValidityFormatEnum | str, ...] | None,
+) -> None:
+    if aspects is None:
+        state.whole_cols.add(col_name)
+        return
+    for asp in aspects:
+        if isinstance(asp, ValidityFormatEnum):
+            state.col_fmts.add((col_name, asp))
+        elif asp == "validity":
+            state.col_validity.add(col_name)
+        elif asp == "range":
+            state.range_cols.add(col_name)
+        elif asp == "allowed_values":
+            state.list_cols.add(col_name)
+        elif asp == "comparison":
+            state.comp_cols.add(col_name)
+
+
 def _parse_no_validate(
     clause: str,
     columns: list[dict[str, Any]],
     clause_idx: int,
     source: RequirementSource,
     next_id: Any,
-) -> tuple[
-    list[ExtractedRequirement],
-    set[str],
-    set[ValidityFormatEnum],
-] | None:
+) -> tuple[list[ExtractedRequirement], _NoValidateState] | None:
     stripped = clause.strip()
     target_raw: str | None = None
     for pat in _NO_VALIDATE_PATTERNS:
         m = pat.match(stripped)
         if m:
-            target_raw = m.group(1).strip()
+            if m.lastindex and m.lastindex >= 2 and m.group(2):
+                target_raw = f"{m.group(1).strip()} for {m.group(2).strip()}"
+            else:
+                target_raw = m.group(1).strip()
             break
     if target_raw is None:
         return None
@@ -968,22 +1208,75 @@ def _parse_no_validate(
     if re.search(r"\b(?:upper|lower)\s+(?:limit|bound)\b|\ballowed\s+(?:values|list)\b|\bcompare\b", target_raw, re.I):
         return None
 
-    # Handle "email format on billing_contact" / "checks for customer_email"
-    m_on = re.match(r"^(.+?)\s+(?:on|for)\s+(.+)$", target_raw, re.I)
-    if m_on:
-        col_part = m_on.group(2).strip()
-        target_phrase = col_part
-    else:
-        target_phrase = re.sub(
-            r"\s+(?:format|rule|check|checks|validation|verification|values?|entries?|column|field)s?$",
-            "",
-            target_raw,
-            flags=re.I,
-        ).strip()
-
-    no_val_cols: set[str] = set()
-    no_val_fmts: set[ValidityFormatEnum] = set()
+    nv = _NoValidateState.empty()
     reqs: list[ExtractedRequirement] = []
+
+    target_phrase = target_raw
+    aspects: tuple[ValidityFormatEnum | str, ...] | None = None
+
+    # Handle both subject-first ("amt for positivity", "customer email for format")
+    # and format-first ("positivity on amt", "email format for customer email").
+    m_prep = re.match(r"^(.+?)\s+(?:on|for|as)\s+(.+)$", target_raw, re.I)
+    if m_prep:
+        left_raw = m_prep.group(1).strip()
+        right_raw = m_prep.group(2).strip()
+        left_aspects = _parse_no_validate_aspects(left_raw)
+        right_aspects = _parse_no_validate_aspects(right_raw)
+        if right_aspects is not None and left_aspects is None:
+            target_phrase = left_raw
+            aspects = right_aspects
+        elif left_aspects is not None and right_aspects is None:
+            target_phrase = right_raw
+            aspects = left_aspects
+        elif right_aspects is not None and left_aspects is not None:
+            left_match = match_column_reference(left_raw, columns)
+            if left_match.status in ("matched", "ambiguous"):
+                target_phrase = left_raw
+                aspects = right_aspects
+            else:
+                target_phrase = right_raw
+                aspects = left_aspects
+        else:
+            target_phrase = right_raw
+    else:
+        # Pure global aspect phrases (e.g. "Do not validate numeric format.")
+        # must be checked before column matching so they are not narrowed to one column.
+        global_aspects = _parse_no_validate_aspects(target_raw)
+        if global_aspects is not None:
+            fmt_items = [a for a in global_aspects if isinstance(a, ValidityFormatEnum)]
+            if fmt_items:
+                for fmt_hit in fmt_items:
+                    nv.global_fmts.add(fmt_hit)
+                    reqs.append(
+                        ExtractedRequirement(
+                            req_id=next_id(),
+                            kind="negation",
+                            source=source,
+                            clause_index=clause_idx,
+                            executable=False,
+                            summary=f"Explicitly do not validate {fmt_hit.value} format.",
+                            expected_format=fmt_hit,
+                            detail_code="no_validate_format",
+                        )
+                    )
+                return reqs, nv
+        m_suf = _NO_VALIDATE_SUFFIX_RE.match(target_raw)
+        if m_suf:
+            target_phrase = m_suf.group(1).strip()
+            aspects = ("validity",)
+        else:
+            target_phrase = re.sub(
+                r"\s+(?:values?|entries?|column|field)s?$",
+                "",
+                target_raw,
+                flags=re.I,
+            ).strip()
+
+    aspect_label = (
+        "all checks"
+        if aspects is None
+        else ", ".join(a.value if isinstance(a, ValidityFormatEnum) else a for a in aspects)
+    )
 
     parts = _split_subject_list(target_phrase)
     matched_any = False
@@ -992,7 +1285,7 @@ def _parse_no_validate(
         col_m = match_column_reference(clean_part, columns)
         if col_m.status == "matched" and col_m.column:
             matched_any = True
-            no_val_cols.add(col_m.column)
+            _apply_no_validate_aspects(nv, col_m.column, aspects)
             reqs.append(
                 ExtractedRequirement(
                     req_id=next_id(),
@@ -1000,14 +1293,16 @@ def _parse_no_validate(
                     source=source,
                     clause_index=clause_idx,
                     executable=False,
-                    summary=f"Explicitly do not validate '{col_m.column}'.",
+                    summary=f"Explicitly do not validate '{col_m.column}' ({aspect_label}).",
                     column=col_m.column,
-                    detail_code="no_validate_column",
+                    expected_format=aspects[0] if aspects and len(aspects) == 1 and isinstance(aspects[0], ValidityFormatEnum) else None,
+                    detail_code="no_validate_column" if aspects is None else "no_validate_column_scope",
                 )
             )
         elif col_m.status == "ambiguous":
             matched_any = True
-            no_val_cols.update(col_m.candidates)
+            for cand in col_m.candidates:
+                _apply_no_validate_aspects(nv, cand, aspects)
             reqs.append(
                 ExtractedRequirement(
                     req_id=next_id(),
@@ -1015,37 +1310,30 @@ def _parse_no_validate(
                     source=source,
                     clause_index=clause_idx,
                     executable=False,
-                    summary=f"Ambiguous opt-out target '{clean_part[:80]}'; blocking heuristic validation on candidates.",
+                    summary=f"Ambiguous opt-out target '{clean_part[:80]}'; blocking validation ({aspect_label}) on candidates.",
                     ambiguous_candidates=col_m.candidates,
                     detail_code="ambiguous_no_validate_target",
                 )
             )
         else:
-            low_p = clean_part.lower()
-            fmt_hit: ValidityFormatEnum | None = None
-            if "email" in low_p or "e-mail" in low_p:
-                fmt_hit = ValidityFormatEnum.email
-            elif any(w in low_p for w in ("datetime", "timestamp", "date")):
-                fmt_hit = ValidityFormatEnum.datetime
-            elif "bool" in low_p:
-                fmt_hit = ValidityFormatEnum.boolean
-            elif any(w in low_p for w in ("numeric", "number")):
-                fmt_hit = ValidityFormatEnum.numeric
-            if fmt_hit is not None:
-                matched_any = True
-                no_val_fmts.add(fmt_hit)
-                reqs.append(
-                    ExtractedRequirement(
-                        req_id=next_id(),
-                        kind="negation",
-                        source=source,
-                        clause_index=clause_idx,
-                        executable=False,
-                        summary=f"Explicitly do not validate {fmt_hit.value} format.",
-                        expected_format=fmt_hit,
-                        detail_code="no_validate_format",
-                    )
-                )
+            fallback_aspects = aspects or _parse_no_validate_aspects(clean_part)
+            if fallback_aspects is not None:
+                for item in fallback_aspects:
+                    if isinstance(item, ValidityFormatEnum):
+                        matched_any = True
+                        nv.global_fmts.add(item)
+                        reqs.append(
+                            ExtractedRequirement(
+                                req_id=next_id(),
+                                kind="negation",
+                                source=source,
+                                clause_index=clause_idx,
+                                executable=False,
+                                summary=f"Explicitly do not validate {item.value} format.",
+                                expected_format=item,
+                                detail_code="no_validate_format",
+                            )
+                        )
 
     if not matched_any:
         reqs.append(
@@ -1059,7 +1347,7 @@ def _parse_no_validate(
                 detail_code="explicit_exclusion",
             )
         )
-    return reqs, no_val_cols, no_val_fmts
+    return reqs, nv
 
 
 def _parse_single_clause(
@@ -1075,7 +1363,7 @@ def _parse_single_clause(
     tuple[bool, set[str]],
     tuple[bool, set[str]],
     tuple[bool, set[str]],
-    tuple[set[str], set[ValidityFormatEnum]],
+    _NoValidateState,
     dict[str, tuple[str, str]],
 ]:
     reqs: list[ExtractedRequirement] = []
@@ -1088,8 +1376,7 @@ def _parse_single_clause(
     no_lower_cols: set[str] = set()
     opt_blank_global = False
     opt_blank_cols: set[str] = set()
-    no_val_cols: set[str] = set()
-    no_val_fmts: set[ValidityFormatEnum] = set()
+    nv_state = _NoValidateState.empty()
     unit_map: dict[str, tuple[str, str]] = {}
 
     def _pack() -> tuple[
@@ -1099,7 +1386,7 @@ def _parse_single_clause(
         tuple[bool, set[str]],
         tuple[bool, set[str]],
         tuple[bool, set[str]],
-        tuple[set[str], set[ValidityFormatEnum]],
+        _NoValidateState,
         dict[str, tuple[str, str]],
     ]:
         return (
@@ -1109,7 +1396,7 @@ def _parse_single_clause(
             (no_upper_global, no_upper_cols),
             (no_lower_global, no_lower_cols),
             (opt_blank_global, opt_blank_cols),
-            (no_val_cols, no_val_fmts),
+            nv_state,
             unit_map,
         )
 
@@ -1310,14 +1597,13 @@ def _parse_single_clause(
     # 7. Explicit opt-out of validation ("Do not validate customer email.")
     no_val_res = _parse_no_validate(clause, columns, clause_idx, source, next_id)
     if no_val_res is not None:
-        nv_reqs, nv_cols, nv_fmts = no_val_res
+        nv_reqs, nv_found = no_val_res
         reqs.extend(nv_reqs)
-        no_val_cols.update(nv_cols)
-        no_val_fmts.update(nv_fmts)
+        nv_state.merge(nv_found)
         return _pack()
 
     # 8. Atomic clause parse
-    a_reqs, a_fp, a_an, a_nu, a_nl, a_ob = _parse_atomic_clause(clause, columns, clause_idx, source, next_id)
+    a_reqs, a_fp, a_an, a_nu, a_nl, a_ob, a_fp_pos = _parse_atomic_clause(clause, columns, clause_idx, source, next_id)
     reqs.extend(a_reqs)
     forbidden_pairs.extend(a_fp)
     allow_neg_global = allow_neg_global or a_an[0]
@@ -1328,6 +1614,7 @@ def _parse_single_clause(
     no_lower_cols.update(a_nl[1])
     opt_blank_global = opt_blank_global or a_ob[0]
     opt_blank_cols.update(a_ob[1])
+    nv_state.forbid_pos_cols.update(a_fp_pos)
     return _pack()
 
 
@@ -1344,7 +1631,7 @@ def _parse_clause(
     tuple[bool, set[str]],
     tuple[bool, set[str]],
     tuple[bool, set[str]],
-    tuple[set[str], set[ValidityFormatEnum]],
+    _NoValidateState,
     dict[str, tuple[str, str]],
 ]:
     # Never split a clause governed by a leading conditional ("If X, A and B").
@@ -1363,8 +1650,7 @@ def _parse_clause(
         no_lower_cols: set[str] = set()
         opt_blank_global = False
         opt_blank_cols: set[str] = set()
-        no_val_cols: set[str] = set()
-        no_val_fmts: set[ValidityFormatEnum] = set()
+        nv_state = _NoValidateState.empty()
         unit_map: dict[str, tuple[str, str]] = {}
         any_parsed = False
         for sub in sub_clauses:
@@ -1383,8 +1669,7 @@ def _parse_clause(
             no_lower_cols.update(s_nl[1])
             opt_blank_global = opt_blank_global or s_ob[0]
             opt_blank_cols.update(s_ob[1])
-            no_val_cols.update(s_nv[0])
-            no_val_fmts.update(s_nv[1])
+            nv_state.merge(s_nv)
             unit_map.update(s_units)
         if any_parsed:
             return (
@@ -1394,7 +1679,7 @@ def _parse_clause(
                 (no_upper_global, no_upper_cols),
                 (no_lower_global, no_lower_cols),
                 (opt_blank_global, opt_blank_cols),
-                (no_val_cols, no_val_fmts),
+                nv_state,
                 unit_map,
             )
 
@@ -1499,9 +1784,12 @@ def _parse_atomic_clause(
     tuple[bool, set[str]],
     tuple[bool, set[str]],
     tuple[bool, set[str]],
+    set[str],
 ]:
     reqs: list[ExtractedRequirement] = []
     empty_set: set[str] = set()
+    allow_neg_cols: set[str] = set()
+    forbid_pos_cols: set[str] = set()
 
     def _ret() -> tuple[
         list[ExtractedRequirement],
@@ -1510,8 +1798,9 @@ def _parse_atomic_clause(
         tuple[bool, set[str]],
         tuple[bool, set[str]],
         tuple[bool, set[str]],
+        set[str],
     ]:
-        return reqs, [], (False, empty_set), (False, empty_set), (False, empty_set), (False, empty_set)
+        return reqs, [], (False, allow_neg_cols), (False, empty_set), (False, empty_set), (False, empty_set), forbid_pos_cols
 
     stripped = clause.strip()
 
@@ -2074,11 +2363,57 @@ def _parse_atomic_clause(
     # Negations
     m_nneg = _MUST_NOT_BE_NEGATIVE_RE.match(stripped)
     if m_nneg:
-        return _emit_multi_validity(m_nneg.group(1), ValidityFormatEnum.non_negative, columns, clause_idx, source, next_id)
+        return (*_emit_multi_validity(m_nneg.group(1), ValidityFormatEnum.non_negative, columns, clause_idx, source, next_id), forbid_pos_cols)
+
+    m_npos = _MUST_NOT_BE_POSITIVE_RE.match(stripped)
+    if m_npos:
+        matched_cols, ambig_cands = _extract_scoped_columns(stripped, m_npos.group(1), columns)
+        if matched_cols:
+            forbid_pos_cols.update(matched_cols)
+        if ambig_cands:
+            forbid_pos_cols.update(ambig_cands)
+        reqs.append(
+            ExtractedRequirement(
+                req_id=next_id(),
+                kind="ambiguous" if ambig_cands and not matched_cols else "negation",
+                source=source,
+                clause_index=clause_idx,
+                executable=False,
+                summary=f"Negated positivity constraint conflicts with positive checks: {stripped[:160]}",
+                column=matched_cols[0] if len(matched_cols) == 1 else None,
+                ambiguous_candidates=ambig_cands,
+                detail_code="ambiguous_negated_positive" if ambig_cands and not matched_cols else "negated_positive",
+            )
+        )
+        return _ret()
+
+    m_nnonneg = _MUST_NOT_BE_NONNEG_RE.match(stripped)
+    if m_nnonneg:
+        matched_cols, ambig_cands = _extract_scoped_columns(stripped, m_nnonneg.group(1), columns)
+        if matched_cols:
+            allow_neg_cols.update(matched_cols)
+            forbid_pos_cols.update(matched_cols)
+        if ambig_cands:
+            allow_neg_cols.update(ambig_cands)
+            forbid_pos_cols.update(ambig_cands)
+        reqs.append(
+            ExtractedRequirement(
+                req_id=next_id(),
+                kind="ambiguous" if ambig_cands and not matched_cols else "negation",
+                source=source,
+                clause_index=clause_idx,
+                executable=False,
+                summary=f"Negated non-negative constraint conflicts with positive/non-negative checks: {stripped[:160]}",
+                column=matched_cols[0] if len(matched_cols) == 1 else None,
+                ambiguous_candidates=ambig_cands,
+                detail_code="ambiguous_negated_non_negative" if ambig_cands and not matched_cols else "negated_non_negative",
+            )
+        )
+        return _ret()
 
     m_nblank = _MUST_NOT_BE_BLANK_RE.match(stripped)
     if m_nblank:
-        return _emit_multi_validity(m_nblank.group(1), ValidityFormatEnum.non_empty_string, columns, clause_idx, source, next_id)
+        return (*_emit_multi_validity(m_nblank.group(1), ValidityFormatEnum.non_empty_string, columns, clause_idx, source, next_id), forbid_pos_cols)
 
     m_nzero = _MUST_NOT_BE_ZERO_RE.match(stripped)
     if m_nzero:
@@ -2108,7 +2443,7 @@ def _parse_atomic_clause(
     for pat, fmt in format_patterns:
         m_fmt = pat.match(stripped)
         if m_fmt:
-            return _emit_multi_validity(m_fmt.group(1), fmt, columns, clause_idx, source, next_id)
+            return (*_emit_multi_validity(m_fmt.group(1), fmt, columns, clause_idx, source, next_id), forbid_pos_cols)
 
     # Uniqueness statement (compare against selected primary_key_column)
     m_uniq = _UNIQUE_RE.match(stripped)
@@ -2229,8 +2564,7 @@ def _detect_internal_contradictions(
     no_lower_global: bool,
     no_lower_cols: set[str],
     forbidden_pairs: set[tuple[str, str]],
-    no_val_cols: set[str],
-    no_val_fmts: set[ValidityFormatEnum],
+    nv_state: _NoValidateState,
 ) -> tuple[tuple[str, ...], frozenset[str]]:
     issues: list[str] = []
     conflicting_ids: set[str] = set()
@@ -2238,14 +2572,42 @@ def _detect_internal_contradictions(
     # Sign, bound, forbidden-pair, and negated-validation conflicts
     for r in reqs:
         if r.kind == "validity" and r.column:
-            if r.column in no_val_cols or (r.expected_format is not None and r.expected_format in no_val_fmts):
+            if (
+                r.column in nv_state.whole_cols
+                or r.column in nv_state.col_validity
+                or (r.expected_format is not None and r.expected_format in nv_state.global_fmts)
+                or (r.expected_format is not None and (r.column, r.expected_format) in nv_state.col_fmts)
+            ):
                 issues.append(f"contradiction_negated_validation:{r.column}")
+                conflicting_ids.add(r.req_id)
+            if r.expected_format == ValidityFormatEnum.positive and r.column in nv_state.forbid_pos_cols:
+                issues.append(f"contradiction_sign:{r.column}")
                 conflicting_ids.add(r.req_id)
             if r.expected_format in (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative):
                 if allow_neg_global or r.column in allow_neg_cols:
                     issues.append(f"contradiction_sign:{r.column}")
                     conflicting_ids.add(r.req_id)
+                if no_lower_global or r.column in no_lower_cols:
+                    issues.append(f"contradiction_no_lower:{r.column}")
+                    conflicting_ids.add(r.req_id)
         if r.kind == "accuracy_range" and r.column:
+            if r.column in nv_state.whole_cols or r.column in nv_state.range_cols:
+                issues.append(f"contradiction_negated_validation:{r.column}")
+                conflicting_ids.add(r.req_id)
+            if (
+                r.min_val is not None
+                and r.max_val is None
+                and float(r.min_val) == 0.0
+                and (
+                    (r.column, ValidityFormatEnum.non_negative) in nv_state.col_fmts
+                    or ValidityFormatEnum.non_negative in nv_state.global_fmts
+                )
+            ):
+                issues.append(f"contradiction_negated_validation:{r.column}")
+                conflicting_ids.add(r.req_id)
+            if r.min_val is not None and r.min_val > 0 and r.column in nv_state.forbid_pos_cols:
+                issues.append(f"contradiction_sign:{r.column}")
+                conflicting_ids.add(r.req_id)
             if r.min_val is not None and r.min_val >= 0 and (allow_neg_global or r.column in allow_neg_cols):
                 issues.append(f"contradiction_sign:{r.column}")
                 conflicting_ids.add(r.req_id)
@@ -2255,7 +2617,19 @@ def _detect_internal_contradictions(
             if r.min_val is not None and (no_lower_global or r.column in no_lower_cols):
                 issues.append(f"contradiction_no_lower:{r.column}")
                 conflicting_ids.add(r.req_id)
+        if r.kind == "accuracy_list" and r.column:
+            if r.column in nv_state.whole_cols or r.column in nv_state.list_cols:
+                issues.append(f"contradiction_negated_validation:{r.column}")
+                conflicting_ids.add(r.req_id)
         if r.kind == "consistency" and r.left_col and r.right_col:
+            if (
+                r.left_col in nv_state.whole_cols
+                or r.right_col in nv_state.whole_cols
+                or r.left_col in nv_state.comp_cols
+                or r.right_col in nv_state.comp_cols
+            ):
+                issues.append(f"contradiction_negated_validation:{r.left_col}:{r.right_col}")
+                conflicting_ids.add(r.req_id)
             if _pair_key(r.left_col, r.right_col) in forbidden_pairs:
                 issues.append(f"contradiction_forbidden_pair:{r.left_col}:{r.right_col}")
                 conflicting_ids.add(r.req_id)
@@ -2373,8 +2747,7 @@ def extract_requirements(
     no_lower_cols: set[str] = set()
     opt_blank_global = False
     opt_blank_cols: set[str] = set()
-    no_val_cols: set[str] = set()
-    no_val_fmts: set[ValidityFormatEnum] = set()
+    nv_state = _NoValidateState.empty()
     col_units: dict[str, tuple[str, str]] = {}
     conflicting_unit_cols: set[str] = set()
 
@@ -2442,8 +2815,7 @@ def extract_requirements(
             no_lower_cols.update(c_nl[1])
             opt_blank_global = opt_blank_global or c_ob[0]
             opt_blank_cols.update(c_ob[1])
-            no_val_cols.update(c_nv[0])
-            no_val_fmts.update(c_nv[1])
+            nv_state.merge(c_nv)
             _merge_units(c_units)
 
     # 3. Critical rules notes (surface EVERY clause including uncovered ones!)
@@ -2462,8 +2834,7 @@ def extract_requirements(
             no_lower_cols.update(c_nl[1])
             opt_blank_global = opt_blank_global or c_ob[0]
             opt_blank_cols.update(c_ob[1])
-            no_val_cols.update(c_nv[0])
-            no_val_fmts.update(c_nv[1])
+            nv_state.merge(c_nv)
             _merge_units(c_units)
 
     contradictions, conflicting_req_ids = _detect_internal_contradictions(
@@ -2475,8 +2846,7 @@ def extract_requirements(
         no_lower_global,
         no_lower_cols,
         forbidden_pairs,
-        no_val_cols,
-        no_val_fmts,
+        nv_state,
     )
     for bad_col in sorted(conflicting_unit_cols):
         contradictions = (*contradictions, f"contradiction_unit:{bad_col}")
@@ -2496,8 +2866,14 @@ def extract_requirements(
         has_optional_blank_global=opt_blank_global,
         contradictions=tuple(dict.fromkeys(contradictions)),
         conflicting_req_ids=conflicting_req_ids,
-        no_validate_columns=frozenset(no_val_cols),
-        no_validate_formats=frozenset(no_val_fmts),
+        no_validate_columns=frozenset(nv_state.whole_cols),
+        no_validate_formats=frozenset(nv_state.global_fmts),
+        no_validate_column_validity=frozenset(nv_state.col_validity),
+        no_validate_column_formats=frozenset(nv_state.col_fmts),
+        no_validate_range_columns=frozenset(nv_state.range_cols),
+        no_validate_list_columns=frozenset(nv_state.list_cols),
+        no_validate_comparison_columns=frozenset(nv_state.comp_cols),
+        forbid_positive_columns=frozenset(nv_state.forbid_pos_cols),
         column_units=unit_tuples,
         conflicting_unit_columns=frozenset(conflicting_unit_cols),
     )

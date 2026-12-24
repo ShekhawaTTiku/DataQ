@@ -104,6 +104,20 @@ _SECURITY_OR_RUNTIME_CODES = frozenset(
     }
 )
 
+_NON_RETRYABLE_EXCLUSION_REASONS = frozenset(
+    {
+        "contradictory_constraint",
+        "contradicts_no_validate",
+        "contradicts_allow_negative",
+        "contradicts_no_upper_bound",
+        "contradicts_no_lower_bound",
+        "contradicts_optional_blank",
+        "contradicts_explicit_exception",
+        "contradicts_sign_exception",
+        "incompatible_units",
+    }
+)
+
 AttemptStatus = Literal["accepted", "accepted_with_gaps", "draft_rejected", "error"]
 FinalPlanStatus = Literal[
     "accepted",
@@ -533,6 +547,24 @@ def plan_offline(
             _make_provenance(provider, retried=False),
             diagnostics,
         )
+
+    # Never retry solely for unresolved business conflicts, opt-outs, exceptions, or unit guards.
+    if (
+        ver1 is not None
+        and not _is_usable_draft(ver1)
+        and not correction_codes
+        and ver1.weight_report.is_usable
+        and ver1.executable_total_count == 0
+        and ver1.excluded_rules
+        and all(e.reason_code in _NON_RETRYABLE_EXCLUSION_REASONS for e in ver1.excluded_rules)
+    ):
+        raise OfflinePlanError(
+            "draft_exhausted",
+            "No executable offline checks survived after applying unresolved conflicts, exclusions, or unit guards. Choose the local baseline explicitly.",
+            baseline_recommended=True,
+            retry_count=0,
+            first_attempt=rec1,
+        ) from None
 
     # Ensure there is at least one valid allowlisted correction code for retry
     if not correction_codes:

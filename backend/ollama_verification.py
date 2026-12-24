@@ -512,10 +512,20 @@ def _compute_coverage_and_displacement(
             )
         )
 
-    # Warn if implicit automatic validity still checks a column explicitly opted out of validation
-    if implicit_active and req_report.no_validate_columns:
+    # Warn if implicit automatic validity still checks a column or format explicitly opted out of validation
+    if implicit_active and (
+        req_report.no_validate_columns
+        or req_report.no_validate_formats
+        or req_report.no_validate_column_validity
+        or req_report.no_validate_column_formats
+    ):
         for auto_r in resolved_val:
-            if auto_r.column in req_report.no_validate_columns or auto_r.expected_format in req_report.no_validate_formats:
+            if (
+                auto_r.column in req_report.no_validate_columns
+                or auto_r.column in req_report.no_validate_column_validity
+                or auto_r.expected_format in req_report.no_validate_formats
+                or (auto_r.column, auto_r.expected_format) in req_report.no_validate_column_formats
+            ):
                 issues.append(
                     UnresolvedIssue(
                         code="no_validate_implicit_active",
@@ -828,7 +838,12 @@ def verify_blueprint(
             corrections.append(CorrectionRecord("deduplicated", "duplicate_rules", f"Collapsed duplicate rule {label}."))
             continue
         # Check explicit opt-out ("Do not validate ...") BEFORE any heuristic or rule authorization
-        if item.column in req_report.no_validate_columns or item.expected_format in req_report.no_validate_formats:
+        if (
+            item.column in req_report.no_validate_columns
+            or item.column in req_report.no_validate_column_validity
+            or item.expected_format in req_report.no_validate_formats
+            or (item.column, item.expected_format) in req_report.no_validate_column_formats
+        ):
             excluded.append(
                 ExcludedRule(
                     "validity_checks",
@@ -840,6 +855,17 @@ def verify_blueprint(
             corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to explicit validation opt-out."))
             continue
         # Check explicit exceptions
+        if item.expected_format == ValidityFormatEnum.positive and item.column in req_report.forbid_positive_columns:
+            excluded.append(
+                ExcludedRule(
+                    "validity_checks",
+                    "contradicts_sign_exception",
+                    f"Excluded {label}: positivity is explicitly forbidden by questionnaire.",
+                    label,
+                )
+            )
+            corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to negated positivity constraint."))
+            continue
         if item.expected_format in (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative):
             if req_report.allow_negative_global or item.column in req_report.allow_negative_columns:
                 excluded.append(
@@ -851,6 +877,17 @@ def verify_blueprint(
                     )
                 )
                 corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to signed-value exception."))
+                continue
+            if req_report.no_lower_bound_global or item.column in req_report.no_lower_bound_columns:
+                excluded.append(
+                    ExcludedRule(
+                        "validity_checks",
+                        "contradicts_no_lower_bound",
+                        f"Excluded {label}: no lower bound is approved.",
+                        label,
+                    )
+                )
+                corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to no-lower-bound exception."))
                 continue
         if item.expected_format == ValidityFormatEnum.non_empty_string and item.column in req_report.optional_blank_columns:
             excluded.append(
@@ -985,6 +1022,23 @@ def verify_blueprint(
         sig = _canonical_sig("consistency_rules", item)
         if sig in seen_sigs or sig in seen_conflict_sigs:
             corrections.append(CorrectionRecord("deduplicated", "duplicate_rules", f"Collapsed equivalent consistency rule {label}."))
+            continue
+
+        if (
+            item.left_col in req_report.no_validate_columns
+            or item.right_col in req_report.no_validate_columns
+            or item.left_col in req_report.no_validate_comparison_columns
+            or item.right_col in req_report.no_validate_comparison_columns
+        ):
+            excluded.append(
+                ExcludedRule(
+                    "consistency_rules",
+                    "contradicts_no_validate",
+                    f"Excluded {label}: validation explicitly opted out by questionnaire.",
+                    label,
+                )
+            )
+            corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to explicit validation opt-out."))
             continue
 
         pair = _pair_key(item.left_col, item.right_col)
@@ -1137,6 +1191,40 @@ def verify_blueprint(
             continue
 
         if item.rule_type == AccuracyRuleTypeEnum.range:
+            if (
+                item.column in req_report.no_validate_columns
+                or item.column in req_report.no_validate_range_columns
+                or (
+                    item.min_val is not None
+                    and item.max_val is None
+                    and float(item.min_val) == 0.0
+                    and (
+                        (item.column, ValidityFormatEnum.non_negative) in req_report.no_validate_column_formats
+                        or ValidityFormatEnum.non_negative in req_report.no_validate_formats
+                    )
+                )
+            ):
+                excluded.append(
+                    ExcludedRule(
+                        "accuracy_rules",
+                        "contradicts_no_validate",
+                        f"Excluded {label}: validation explicitly opted out by questionnaire.",
+                        label,
+                    )
+                )
+                corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to explicit validation opt-out."))
+                continue
+            if item.min_val is not None and item.min_val > 0 and item.column in req_report.forbid_positive_columns:
+                excluded.append(
+                    ExcludedRule(
+                        "accuracy_rules",
+                        "contradicts_sign_exception",
+                        f"Excluded {label}: positivity is explicitly forbidden by questionnaire.",
+                        label,
+                    )
+                )
+                corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to negated positivity constraint."))
+                continue
             if item.min_val is not None and item.min_val >= 0 and (
                 req_report.allow_negative_global or item.column in req_report.allow_negative_columns
             ):
@@ -1251,6 +1339,17 @@ def verify_blueprint(
                 )
             )
         else:
+            if item.column in req_report.no_validate_columns or item.column in req_report.no_validate_list_columns:
+                excluded.append(
+                    ExcludedRule(
+                        "accuracy_rules",
+                        "contradicts_no_validate",
+                        f"Excluded {label}: validation explicitly opted out by questionnaire.",
+                        label,
+                    )
+                )
+                corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to explicit validation opt-out."))
+                continue
             if item.column in conflicted_list_cols:
                 seen_conflict_sigs.add(sig)
                 excluded.append(

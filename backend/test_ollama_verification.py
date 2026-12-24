@@ -14,7 +14,7 @@ from backend.ollama_preview import (
     preview_rule,
     preview_suggested_rules,
 )
-from backend.ollama_requirements import extract_requirements, match_column_reference
+from backend.ollama_requirements import extract_column_unit, extract_requirements, match_column_reference
 from backend.ollama_verification import (
     MAX_SUGGESTED_RULES,
     WEIGHT_SUM_TOLERANCE,
@@ -1070,6 +1070,290 @@ class TestOllamaVerification(unittest.TestCase):
         self.assertTrue(res_blank.availability.timeliness)
         self.assertTrue(res_blank.availability.timeliness_all_blank)
         self.assertTrue(res_blank.weight_report.missing_freshness_priority)
+
+    def test_round3_opt_outs_no_lower_sign_conflicts_and_implicit_warnings(self) -> None:
+        df = pd.DataFrame(
+            {
+                "amt": ["10", "20", "30", "40"],
+                "qty": ["1", "2", "3", "4"],
+                "customer_email": ["a@b.com", "c@d.com", "e@f.com", "g@h.com"],
+                "supplier_email": ["s1@b.com", "s2@d.com", "s3@f.com", "s4@h.com"],
+                "tag": ["Open", "Closed", "Open", "Closed"],
+            },
+            dtype=object,
+        )
+        prof = profile_dataframe(df, "r3_optout.csv", None)
+
+        def _q(text: str, *, in_purpose: bool) -> ContextQuestionnaire:
+            if in_purpose:
+                return ContextQuestionnaire(business_domain="Ops", business_purpose=text)
+            return ContextQuestionnaire(business_domain="Ops", business_purpose="Audit.", critical_rules_notes=text)
+
+        # 1. No lower bound vs positive; independent qty positive control kept
+        for in_purpose in (False, True):
+            with self.subTest(case="no_lower_vs_positive", in_purpose=in_purpose):
+                q = _q("amt must be positive. No lower bound on amt. qty must be positive.", in_purpose=in_purpose)
+                bp = _bp(
+                    validity=[
+                        ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.positive, description="blocked"),
+                        ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok"),
+                    ]
+                )
+                res = verify_blueprint(df, prof, q, bp)
+                self.assertEqual([(r.column, r.expected_format) for r in res.suggested_rules.validity_checks], [("qty", ValidityFormatEnum.positive)])
+                self.assertTrue(any(e.reason_code == "contradicts_no_lower_bound" for e in res.excluded_rules))
+                self.assertTrue(any(c.status == "unresolved_contradiction" and c.kind == "validity" for c in res.coverage))
+                self.assertEqual(res.executable_covered_count, 1)
+                self.assertEqual(res.executable_total_count, 1)
+                self.assertEqual(res.retryable_repair_codes, ())
+
+        # 2. Subject-first and format-first positivity opt-out; narrow scope keeps amt:numeric & qty:positive
+        for text in (
+            "amt must be positive. Do not check amt for positivity. amt must be numeric. qty must be positive.",
+            "amt must be positive. Do not check positivity on amt. amt must be numeric. qty must be positive.",
+        ):
+            for in_purpose in (False, True):
+                with self.subTest(case=text[:40], in_purpose=in_purpose):
+                    q = _q(text, in_purpose=in_purpose)
+                    bp = _bp(
+                        validity=[
+                            ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.positive, description="blocked"),
+                            ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.numeric, description="narrow_ok"),
+                            ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok"),
+                        ]
+                    )
+                    res = verify_blueprint(df, prof, q, bp)
+                    self.assertEqual(
+                        {(r.column, r.expected_format) for r in res.suggested_rules.validity_checks},
+                        {("amt", ValidityFormatEnum.numeric), ("qty", ValidityFormatEnum.positive)},
+                    )
+                    self.assertTrue(any(e.reason_code == "contradicts_no_validate" for e in res.excluded_rules))
+                    self.assertTrue(any(c.status == "unresolved_contradiction" and c.kind == "validity" for c in res.coverage))
+                    self.assertEqual(res.executable_covered_count, 2)
+                    self.assertEqual(res.executable_total_count, 2)
+                    self.assertEqual(res.retryable_repair_codes, ())
+
+        # 3. Direct sign conflict: "amt must be positive. amt must not be positive." (+ range > 0, non_negative)
+        for in_purpose in (False, True):
+            with self.subTest(case="must_not_be_positive", in_purpose=in_purpose):
+                q = _q("amt must be positive. amt must not be positive. amt between 1 and 5. qty must be positive.", in_purpose=in_purpose)
+                bp = _bp(
+                    validity=[
+                        ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.positive, description="blocked"),
+                        ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok"),
+                    ],
+                    accuracy=[
+                        AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=1, max_val=5, description="blocked_pos_range"),
+                    ],
+                )
+                res = verify_blueprint(df, prof, q, bp)
+                self.assertEqual([(r.column, r.expected_format) for r in res.suggested_rules.validity_checks], [("qty", ValidityFormatEnum.positive)])
+                self.assertEqual(res.suggested_rules.accuracy_rules, [])
+                self.assertTrue(any(e.reason_code == "contradicts_sign_exception" for e in res.excluded_rules))
+                self.assertEqual(sum(1 for c in res.coverage if c.status == "unresolved_contradiction"), 2)
+                self.assertEqual(res.executable_covered_count, 1)
+                self.assertEqual(res.executable_total_count, 1)
+                self.assertEqual(res.retryable_repair_codes, ())
+
+        q_nnon = _q("amt must be non-negative. amt must not be non-negative.", in_purpose=False)
+        res_nnon = verify_blueprint(
+            df,
+            prof,
+            q_nnon,
+            _bp(
+                validity=[ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.non_negative, description="blocked")],
+                accuracy=[AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=0, description="blocked")],
+            ),
+        )
+        self.assertEqual(res_nnon.suggested_rules.validity_checks, [])
+        self.assertEqual(res_nnon.suggested_rules.accuracy_rules, [])
+        self.assertEqual(res_nnon.retryable_repair_codes, ())
+
+        # 4. Subject-first email format opt-out scopes strictly to customer_email, keeping supplier_email
+        for in_purpose in (False, True):
+            with self.subTest(case="customer_email_for_format", in_purpose=in_purpose):
+                q = _q("Do not check customer email for format.", in_purpose=in_purpose)
+                bp = _bp(
+                    validity=[
+                        ValidityRuleLLM(column="customer_email", expected_format=ValidityFormatEnum.email, description="blocked"),
+                        ValidityRuleLLM(column="supplier_email", expected_format=ValidityFormatEnum.email, description="kept"),
+                    ]
+                )
+                res = verify_blueprint(df, prof, q, bp)
+                self.assertEqual(
+                    [(r.column, r.expected_format) for r in res.suggested_rules.validity_checks],
+                    [("supplier_email", ValidityFormatEnum.email)],
+                )
+                self.assertTrue(any(e.reason_code == "contradicts_no_validate" for e in res.excluded_rules))
+                self.assertEqual(res.retryable_repair_codes, ())
+
+        # 5. Whole-column opt-out excludes bounds, lists, comparisons, and validity; keeps unrelated qty; warns on implicit amt:numeric
+        for in_purpose in (False, True):
+            with self.subTest(case="whole_column_exclude_amt", in_purpose=in_purpose):
+                q = _q(
+                    "amt between 1 and 5. amt in [10, 20]. amt >= qty. Do not validate amt. qty between 1 and 10.",
+                    in_purpose=in_purpose,
+                )
+                bp = _bp(
+                    validity=[
+                        ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.numeric, description="blocked"),
+                    ],
+                    consistency=[
+                        ConsistencyRuleLLM(left_col="amt", operator=ComparisonOperatorEnum.ge, right_col="qty", description="blocked"),
+                    ],
+                    accuracy=[
+                        AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=1, max_val=5, description="blocked"),
+                        AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.allowed_values, allowed_values=["10", "20"], description="blocked"),
+                        AccuracyRuleLLM(column="qty", rule_type=AccuracyRuleTypeEnum.range, min_val=1, max_val=10, description="ok"),
+                    ],
+                )
+                res = verify_blueprint(df, prof, q, bp)
+                self.assertEqual(res.suggested_rules.validity_checks, [])
+                self.assertEqual(res.suggested_rules.consistency_rules, [])
+                self.assertEqual([r.column for r in res.suggested_rules.accuracy_rules], ["qty"])
+                self.assertEqual(sum(1 for e in res.excluded_rules if e.reason_code == "contradicts_no_validate"), 4)
+                self.assertEqual(sum(1 for c in res.coverage if c.status == "unresolved_contradiction"), 3)
+                self.assertEqual(res.executable_covered_count, 1)
+                self.assertEqual(res.executable_total_count, 1)
+                self.assertEqual(res.retryable_repair_codes, ())
+                self.assertTrue(res.implicit_validity_active)
+                imp_warns = [i for i in res.unresolved_issues if i.code == "no_validate_implicit_active"]
+                self.assertEqual({i.column for i in imp_warns}, {"amt"})
+
+        # 6. Format-only global opt-out ("Do not validate numeric format.") truthfully warns on active implicit numeric checks
+        q_fmt = _q("Do not validate numeric format.", in_purpose=False)
+        res_fmt_empty = verify_blueprint(df, prof, q_fmt, _bp(validity=[]))
+        self.assertTrue(res_fmt_empty.implicit_validity_active)
+        fmt_warns = [i for i in res_fmt_empty.unresolved_issues if i.code == "no_validate_implicit_active"]
+        self.assertEqual({i.column for i in fmt_warns}, {"amt", "qty"})
+
+        # Even if model proposed explicit amt:numeric, it is excluded -> implicit_active becomes True -> warning reported truthfully
+        res_fmt_prop = verify_blueprint(
+            df,
+            prof,
+            q_fmt,
+            _bp(validity=[ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.numeric, description="blocked")]),
+        )
+        self.assertEqual(res_fmt_prop.suggested_rules.validity_checks, [])
+        self.assertTrue(res_fmt_prop.implicit_validity_active)
+        self.assertTrue(any(e.reason_code == "contradicts_no_validate" for e in res_fmt_prop.excluded_rules))
+        self.assertEqual(
+            {i.column for i in res_fmt_prop.unresolved_issues if i.code == "no_validate_implicit_active"},
+            {"amt", "qty"},
+        )
+
+    def test_round3_delimited_short_units_and_unrelated_identifiers(self) -> None:
+        # Context-guarded short units resolve cleanly while arbitrary trailing letters stay None
+        self.assertEqual(extract_column_unit("volume_l"), ("volume", "l"))
+        self.assertEqual(extract_column_unit("volume-l"), ("volume", "l"))
+        self.assertEqual(extract_column_unit("volume/l"), ("volume", "l"))
+        self.assertEqual(extract_column_unit("volume (l)"), ("volume", "l"))
+        self.assertEqual(extract_column_unit("volume_l_max"), ("volume", "l"))
+        self.assertEqual(extract_column_unit("weight_g"), ("mass", "g"))
+        self.assertEqual(extract_column_unit("distance_m"), ("length", "m"))
+        self.assertEqual(extract_column_unit("length_in"), ("length", "in"))
+        self.assertEqual(extract_column_unit("temp_c"), ("temperature", "c"))
+        self.assertEqual(extract_column_unit("duration_s"), ("duration", "s"))
+        for non_unit_col in ("item_l", "size_l", "size_m", "amt_a", "amt_b", "code_g", "tier_c", "serial", "final", "program"):
+            with self.subTest(col=non_unit_col):
+                self.assertIsNone(extract_column_unit(non_unit_col))
+
+        df = pd.DataFrame(
+            {
+                "volume_ml": ["500", "600", "700"],
+                "volume_l": ["1", "2", "3"],
+                "target_volume_l": ["2", "3", "4"],
+                "box_ml": ["100", "200", "300"],
+                "box_l": ["1", "2", "3"],
+                "weight_kg": ["1", "2", "3"],
+                "weight_g": ["500", "600", "700"],
+                "tare_g": ["100", "100", "100"],
+                "distance_km": ["1", "2", "3"],
+                "distance_m": ["500", "600", "700"],
+                "limit_m": ["1000", "1000", "1000"],
+                "size_mb": ["10", "20", "30"],
+                "size_b": ["100", "200", "300"],
+                "item_l": ["1", "2", "3"],
+                "item_r": ["1", "2", "3"],
+                "size_l": ["1", "2", "3"],
+                "size_m": ["1", "2", "3"],
+                "amt_a": ["10", "20", "30"],
+                "amt_b": ["15", "25", "35"],
+                "order_date": ["2026-12-01", "2026-12-02", "2026-12-03"],
+                "ship_date": ["2026-12-02", "2026-12-03", "2026-12-04"],
+            },
+            dtype=object,
+        )
+        prof = profile_dataframe(df, "r3_units.csv", None)
+        q = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit short units.",
+            critical_rules_notes=(
+                "volume_ml >= volume_l. "
+                "box_ml <= box_l. "
+                "weight_kg >= weight_g. "
+                "distance_km >= distance_m. "
+                "size_mb >= size_b. "
+                "target_volume_l >= volume_l. "
+                "weight_g >= tare_g. "
+                "distance_m <= limit_m. "
+                "item_l <= item_r. "
+                "size_l >= size_m. "
+                "amt_a <= amt_b. "
+                "ship_date >= order_date."
+            ),
+        )
+        bp = _bp(
+            consistency=[
+                ConsistencyRuleLLM(left_col="volume_ml", operator=ComparisonOperatorEnum.ge, right_col="volume_l", description="bad"),
+                ConsistencyRuleLLM(left_col="box_ml", operator=ComparisonOperatorEnum.le, right_col="box_l", description="bad peer"),
+                ConsistencyRuleLLM(left_col="weight_kg", operator=ComparisonOperatorEnum.ge, right_col="weight_g", description="bad"),
+                ConsistencyRuleLLM(left_col="distance_km", operator=ComparisonOperatorEnum.ge, right_col="distance_m", description="bad"),
+                ConsistencyRuleLLM(left_col="size_mb", operator=ComparisonOperatorEnum.ge, right_col="size_b", description="bad peer"),
+                ConsistencyRuleLLM(left_col="target_volume_l", operator=ComparisonOperatorEnum.ge, right_col="volume_l", description="same l"),
+                ConsistencyRuleLLM(left_col="weight_g", operator=ComparisonOperatorEnum.ge, right_col="tare_g", description="same g"),
+                ConsistencyRuleLLM(left_col="distance_m", operator=ComparisonOperatorEnum.le, right_col="limit_m", description="same m"),
+                ConsistencyRuleLLM(left_col="item_l", operator=ComparisonOperatorEnum.le, right_col="item_r", description="arbitrary"),
+                ConsistencyRuleLLM(left_col="size_l", operator=ComparisonOperatorEnum.ge, right_col="size_m", description="apparel"),
+                ConsistencyRuleLLM(left_col="amt_a", operator=ComparisonOperatorEnum.le, right_col="amt_b", description="arbitrary"),
+                ConsistencyRuleLLM(left_col="ship_date", operator=ComparisonOperatorEnum.ge, right_col="order_date", description="dates"),
+            ]
+        )
+        res = verify_blueprint(df, prof, q, bp)
+        kept = {(r.left_col, r.right_col) for r in res.suggested_rules.consistency_rules}
+        self.assertEqual(
+            kept,
+            {
+                ("target_volume_l", "volume_l"),
+                ("weight_g", "tare_g"),
+                ("distance_m", "limit_m"),
+                ("item_l", "item_r"),
+                ("size_l", "size_m"),
+                ("amt_a", "amt_b"),
+                ("ship_date", "order_date"),
+            },
+        )
+        excl_units = [e for e in res.excluded_rules if e.reason_code == "incompatible_units"]
+        self.assertEqual(len(excl_units), 5)
+        self.assertEqual(res.executable_covered_count, 7)
+        self.assertEqual(res.executable_total_count, 7)
+        self.assertEqual(res.retryable_repair_codes, ())
+
+        # Header vs note unit conflict withheld without assuming conversion
+        q_conflict = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Conflict.",
+            critical_rules_notes="volume_l is in ml. target_volume_l >= volume_l.",
+        )
+        res_conf = verify_blueprint(
+            df,
+            prof,
+            q_conflict,
+            _bp(consistency=[ConsistencyRuleLLM(left_col="target_volume_l", operator=ComparisonOperatorEnum.ge, right_col="volume_l", description="bad")]),
+        )
+        self.assertEqual(res_conf.suggested_rules.consistency_rules, [])
+        self.assertTrue(any(e.reason_code == "incompatible_units" for e in res_conf.excluded_rules))
+        self.assertEqual(res_conf.retryable_repair_codes, ())
 
 
 if __name__ == "__main__":

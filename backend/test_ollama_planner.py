@@ -787,6 +787,228 @@ class TestOllamaPlanner(unittest.TestCase):
         self.assertIn("missing_freshness_priority", draft_fresh.attempts.correction_codes_sent)
         self.assertEqual(draft_fresh.weights.timeliness, 15.0)
 
+    def test_conflicting_status_lists_and_opt_out_never_retry_on_text_only_frame(self) -> None:
+        df_txt = pd.DataFrame(
+            {
+                "status": ["open", "closed", "pending", "shipped"],
+                "kind": ["a", "b", "a", "b"],
+            },
+            dtype=object,
+        )
+        prof_txt = profile_dataframe(df_txt, "status_only.csv", None)
+        base_weights = {"completeness": 40, "uniqueness": 30, "validity": 0, "consistency": 0, "accuracy": 30, "timeliness": 0}
+        base_rats = {k: "Check." for k in ("completeness", "uniqueness", "validity", "consistency", "accuracy", "timeliness")}
+
+        q_conf = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit text status.",
+            critical_rules_notes="status must be open or closed. status must be pending or shipped.",
+        )
+        bp_first_only = {
+            "weights": base_weights,
+            "overall_strategy": "Use first status list.",
+            "dimension_rationales": base_rats,
+            "suggested_rules": {
+                "validity_checks": [],
+                "consistency_rules": [],
+                "accuracy_rules": [
+                    {
+                        "column": "status",
+                        "rule_type": "allowed_values",
+                        "min_val": None,
+                        "max_val": None,
+                        "allowed_values": ["open", "closed"],
+                        "description": "First alternative.",
+                    }
+                ],
+            },
+        }
+        bp_both = {
+            **bp_first_only,
+            "suggested_rules": {
+                "validity_checks": [],
+                "consistency_rules": [],
+                "accuracy_rules": [
+                    {
+                        "column": "status",
+                        "rule_type": "allowed_values",
+                        "min_val": None,
+                        "max_val": None,
+                        "allowed_values": ["open", "closed"],
+                        "description": "First alternative.",
+                    },
+                    {
+                        "column": "status",
+                        "rule_type": "allowed_values",
+                        "min_val": None,
+                        "max_val": None,
+                        "allowed_values": ["pending", "shipped"],
+                        "description": "Second alternative.",
+                    },
+                ],
+            },
+        }
+
+        # 1. Exact Round 2 repro: single conflicting alternative -> 1 call only, zero retry, explicit baseline error
+        for label, payload, expect_contra_code in [
+            ("one_alternative", bp_first_only, False),
+            ("both_alternatives", bp_both, True),
+        ]:
+            with self.subTest(case=label):
+                chats: list[dict[str, Any]] = []
+                with self.assertRaises(OfflinePlanError) as ctx:
+                    plan_offline(
+                        df_txt,
+                        prof_txt,
+                        q_conf,
+                        OllamaProvider(
+                            self.model,
+                            transport=_scripted_transport(
+                                QWEN35_NAME,
+                                QWEN35_DIGEST,
+                                [lambda _b, pl=payload: _chat_ok(QWEN35_NAME, json.dumps(pl), pec=950, ec=210)],
+                                captured_chats=chats,
+                            ),
+                        ),
+                    )
+                self.assertEqual(len(chats), 1)
+                self.assertEqual(ctx.exception.code, "draft_exhausted")
+                self.assertTrue(ctx.exception.baseline_recommended)
+                self.assertEqual(ctx.exception.retry_count, 0)
+                self.assertIsNone(ctx.exception.second_attempt)
+                self.assertEqual(ctx.exception.correction_codes_sent, ())
+                rec1 = ctx.exception.first_attempt
+                assert rec1 is not None
+                self.assertEqual(rec1.status, "accepted_with_gaps")
+                self.assertIsNone(rec1.error_code)
+                self.assertIsNone(rec1.error_reason)
+                self.assertEqual(rec1.prompt_eval_count, 950)
+                self.assertEqual(rec1.eval_count, 210)
+                self.assertIs(rec1.done, True)
+                self.assertEqual(rec1.done_reason, "stop")
+                self.assertFalse(rec1.usable_after_verification)
+                self.assertEqual(rec1.executable_covered_count, 0)
+                self.assertEqual(rec1.executable_total_count, 0)
+                if expect_contra_code:
+                    self.assertIn("contradictory_rules", rec1.repair_codes)
+                else:
+                    self.assertEqual(rec1.repair_codes, ())
+
+        # 2. Text-only opt-out leaving zero executable checks -> 1 call only, zero retry
+        q_optout = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit text status.",
+            critical_rules_notes="Do not validate status.",
+        )
+        chats_opt: list[dict[str, Any]] = []
+        with self.assertRaises(OfflinePlanError) as ctx_opt:
+            plan_offline(
+                df_txt,
+                prof_txt,
+                q_optout,
+                OllamaProvider(
+                    self.model,
+                    transport=_scripted_transport(
+                        QWEN35_NAME,
+                        QWEN35_DIGEST,
+                        [lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_first_only), pec=940, ec=190)],
+                        captured_chats=chats_opt,
+                    ),
+                ),
+            )
+        self.assertEqual(len(chats_opt), 1)
+        self.assertEqual(ctx_opt.exception.code, "draft_exhausted")
+        self.assertTrue(ctx_opt.exception.baseline_recommended)
+        self.assertEqual(ctx_opt.exception.retry_count, 0)
+        self.assertIsNone(ctx_opt.exception.second_attempt)
+
+        # 3. Unaffected control: independent useful rule survives in 1 call with visible gaps
+        q_ctrl = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit text status and kind.",
+            critical_rules_notes="status must be open or closed. status must be pending or shipped. kind must be a or b.",
+        )
+        bp_ctrl = {
+            **bp_first_only,
+            "suggested_rules": {
+                "validity_checks": [],
+                "consistency_rules": [],
+                "accuracy_rules": [
+                    *bp_first_only["suggested_rules"]["accuracy_rules"],
+                    {
+                        "column": "kind",
+                        "rule_type": "allowed_values",
+                        "min_val": None,
+                        "max_val": None,
+                        "allowed_values": ["a", "b"],
+                        "description": "Independent kind check.",
+                    },
+                ],
+            },
+        }
+        chats_ctrl: list[dict[str, Any]] = []
+        draft_ctrl = plan_offline(
+            df_txt,
+            prof_txt,
+            q_ctrl,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_ctrl), pec=960, ec=240)],
+                    captured_chats=chats_ctrl,
+                ),
+            ),
+        )
+        self.assertEqual(len(chats_ctrl), 1)
+        self.assertEqual(draft_ctrl.attempts.retry_count, 0)
+        self.assertEqual(draft_ctrl.attempts.final_status, "accepted_with_gaps")
+        self.assertEqual([r.column for r in draft_ctrl.suggested_rules.accuracy_rules], ["kind"])
+        self.assertTrue(any(e.reason_code == "contradictory_constraint" for e in draft_ctrl.excluded_rules))
+
+        # 4. Genuine bad unrequested stripped draft (no business conflict/opt-out) still retries once
+        q_empty = ContextQuestionnaire(business_domain="Ops", business_purpose="Audit text.")
+        bp_unreq = {
+            **bp_first_only,
+            "suggested_rules": {
+                "validity_checks": [],
+                "consistency_rules": [],
+                "accuracy_rules": [
+                    {
+                        "column": "kind",
+                        "rule_type": "allowed_values",
+                        "min_val": None,
+                        "max_val": None,
+                        "allowed_values": ["x", "y"],
+                        "description": "Unrequested list.",
+                    }
+                ],
+            },
+        }
+        chats_unreq: list[dict[str, Any]] = []
+        with self.assertRaises(OfflinePlanError) as ctx_unreq:
+            plan_offline(
+                df_txt,
+                prof_txt,
+                q_empty,
+                OllamaProvider(
+                    self.model,
+                    transport=_scripted_transport(
+                        QWEN35_NAME,
+                        QWEN35_DIGEST,
+                        [
+                            lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_unreq), pec=910, ec=150),
+                            lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_unreq), pec=920, ec=160),
+                        ],
+                        captured_chats=chats_unreq,
+                    ),
+                ),
+            )
+        self.assertEqual(len(chats_unreq), 2)
+        self.assertEqual(ctx_unreq.exception.retry_count, 1)
+        self.assertEqual(ctx_unreq.exception.correction_codes_sent, ("draft_rejected",))
+
     def test_sentinel_privacy_in_logs_and_errors(self) -> None:
         df, prof, q = _sales_fixture()
         records: list[str] = []
