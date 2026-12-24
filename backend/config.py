@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: int = Field(default=45, ge=1, le=180)
     GROQ_TEMPERATURE: float = 0.0
 
+    # Opt-in Local Offline AI (Ollama)
+    OFFLINE_AI_ENABLED: bool = False
+
     # App & Storage Configuration
     APP_ENV: str = "development"
     DATABASE_URL: str = "sqlite:///./data_quality.db"

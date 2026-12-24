@@ -129,6 +129,7 @@ class HealthResponse(BaseModel):
     gemini_model: str
     groq_configured: bool
     groq_model: str
+    offline_ai_enabled: bool = False
 
 
 class ColumnProfile(BaseModel):
@@ -183,6 +184,46 @@ class RuleOrigin(BaseModel):
     original_origin: Literal["planner", "local", "custom"] | None = None
 
 
+class OfflineApprovalProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    review_version: Literal["offline-review-v1"] = "offline-review-v1"
+    review_fingerprint: str
+    mode: Literal["offline"] = "offline"
+    endpoint: str
+    model_name: str
+    model_digest: str
+    prompt_version: str
+    correction_prompt_version: str | None = None
+    catalogue_version: str
+    evidence_version: str
+    settings: dict[str, Any]
+    final_status: Literal[
+        "accepted",
+        "accepted_with_corrections",
+        "accepted_with_gaps",
+        "accepted_after_retry",
+        "accepted_after_retry_with_gaps",
+    ]
+    retry_count: int = Field(ge=0, le=1)
+    used_attempt: int = Field(ge=1, le=2)
+    total_elapsed_s: float = Field(ge=0.0)
+    first_attempt_status: Literal["accepted", "accepted_with_gaps", "draft_rejected", "error"]
+    first_attempt_error_code: str | None = None
+    first_attempt_error_reason: str | None = None
+    second_attempt_status: Literal["accepted", "accepted_with_gaps", "draft_rejected", "error"] | None = None
+    correction_codes_sent: list[str] = Field(default_factory=list)
+    correction_count: int = Field(ge=0)
+    excluded_count: int = Field(ge=0)
+    omitted_count: int = Field(ge=0)
+    unresolved_issue_count: int = Field(ge=0)
+    executable_covered_count: int = Field(ge=0)
+    executable_total_count: int = Field(ge=0)
+    raw_weights: DimensionWeights
+    initial_normalized_weights: DimensionWeights
+    implicit_validity_active: bool
+    displaced_implicit_checks: list[OfflineDisplacedCheck] = Field(default_factory=list)
+
+
 class ApprovalEvidence(BaseModel):
     profile_id: str
     schema_hash: str
@@ -192,6 +233,7 @@ class ApprovalEvidence(BaseModel):
     origins: list[RuleOrigin]
     resolved_validity_checks: list[ValidityRule]
     approval_hash: str
+    offline_provenance: OfflineApprovalProvenance | None = None
 
 
 class DatasetUploadResponse(BaseModel):
@@ -234,10 +276,179 @@ class ContextQuestionnaire(BaseModel):
         return self
 
 
+class OfflineProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str
+    model_name: str
+    model_digest: str
+    prompt_version: str
+    correction_prompt_version: str | None = None
+    catalogue_version: str
+    evidence_version: str
+    settings: dict[str, Any]
+
+
+class OfflineAttemptRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    attempt_number: int = Field(ge=1, le=2)
+    status: Literal["accepted", "accepted_with_gaps", "draft_rejected", "error"]
+    elapsed_s: float = Field(ge=0.0)
+    error_code: str | None = None
+    error_reason: str | None = None
+    prompt_eval_count: int | None = None
+    eval_count: int | None = None
+    done: bool | None = None
+    done_reason: str | None = None
+    raw_weight_sum: float | None = None
+    usable_after_verification: bool
+    executable_covered_count: int | None = None
+    executable_total_count: int | None = None
+    repair_codes: list[str] = Field(default_factory=list)
+
+
+class OfflineAttemptSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    first_attempt: OfflineAttemptRecord
+    second_attempt: OfflineAttemptRecord | None = None
+    final_status: Literal[
+        "accepted",
+        "accepted_with_corrections",
+        "accepted_with_gaps",
+        "accepted_after_retry",
+        "accepted_after_retry_with_gaps",
+    ]
+    retry_count: int = Field(ge=0, le=1)
+    used_attempt: int = Field(ge=1, le=2)
+    total_elapsed_s: float = Field(ge=0.0)
+    correction_codes_sent: list[str] = Field(default_factory=list)
+
+
+class OfflineWeightReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raw_weights: DimensionWeights
+    raw_total: float
+    raw_total_valid: bool
+    zero_total: bool
+    unavailable_dimensions: list[
+        Literal["completeness", "uniqueness", "validity", "timeliness", "consistency", "accuracy"]
+    ] = Field(default_factory=list)
+    na_raw_weight: float
+    na_weight_share_pct: float | None = None
+    normalized_weights: DimensionWeights | None = None
+    usable_weight_sum: float
+    is_usable: bool
+    missing_freshness_priority: bool
+    timeliness_all_blank: bool = False
+    adjusted_dimensions: list[
+        Literal["completeness", "uniqueness", "validity", "timeliness", "consistency", "accuracy"]
+    ] = Field(default_factory=list)
+
+
+class OfflineCoverageItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    req_id: str
+    kind: str
+    status: Literal[
+        "covered_explicit",
+        "covered_implicit_auto",
+        "covered_builtin",
+        "uncovered",
+        "unresolved_exception",
+        "unresolved_unsupported",
+        "unresolved_ambiguous",
+        "unresolved_contradiction",
+    ]
+    matched_rule_id: str | None = None
+    note: str
+
+
+class OfflineRulePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rule_id: str
+    rule_group: Literal["validity_checks", "consistency_rules", "accuracy_rules"]
+    status: Literal["evaluated", "zero_eligible", "unavailable"]
+    checked: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    failure_percent: float | None = None
+    extreme_impact: bool
+    all_failed: bool
+    comparison_mode: Literal["datetime", "numeric", "text"] | None = None
+    unintended_text_ordering: bool = False
+    is_implicit_auto: bool = False
+    unavailable_reason: str | None = None
+
+
+class OfflineCorrectionRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: str
+    code: str
+    message: str
+    rule_id: str | None = None
+    dimension: str | None = None
+
+
+class OfflineExcludedRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rule_group: Literal["validity_checks", "consistency_rules", "accuracy_rules"]
+    reason_code: str
+    message: str
+    signature_label: str
+
+
+class OfflineUnresolvedIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str
+    severity: Literal["warning", "error"]
+    message: str
+    req_id: str | None = None
+    column: str | None = None
+
+
+class OfflineDisplacedCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    column: str
+    expected_format: str
+
+
+class OfflineInitialDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    suggested_rules: SuggestedRules
+    weights: DimensionWeights
+    raw_weights: DimensionWeights
+
+
+class OfflineReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    review_version: Literal["offline-review-v1"] = "offline-review-v1"
+    review_fingerprint: str
+    blueprint_id: str
+    profile_id: str
+    provenance: OfflineProvenance
+    attempts: OfflineAttemptSummary
+    initial_draft: OfflineInitialDraft
+    initial_corrections: list[OfflineCorrectionRecord] = Field(default_factory=list)
+    initial_weight_report: OfflineWeightReport | None = None
+    current_weights: DimensionWeights
+    current_rules: SuggestedRules
+    current_corrections: list[OfflineCorrectionRecord] = Field(default_factory=list)
+    weight_report: OfflineWeightReport
+    resolved_validity_checks: list[ValidityRule] = Field(default_factory=list)
+    implicit_validity_active: bool
+    displaced_implicit_checks: list[OfflineDisplacedCheck] = Field(default_factory=list)
+    coverage: list[OfflineCoverageItem] = Field(default_factory=list)
+    previews: list[OfflineRulePreview] = Field(default_factory=list)
+    excluded_rules: list[OfflineExcludedRule] = Field(default_factory=list)
+    omitted_rules: list[OfflineExcludedRule] = Field(default_factory=list)
+    unresolved_issues: list[OfflineUnresolvedIssue] = Field(default_factory=list)
+    repair_codes: list[str] = Field(default_factory=list)
+    executable_covered_count: int = Field(ge=0)
+    executable_total_count: int = Field(ge=0)
+
+
 class BlueprintResponse(BaseModel):
     blueprint_id: str
     dataset_id: str
-    provider_used: Literal["gemini", "groq", "default_fallback", "template"]
+    provider_used: Literal["gemini", "groq", "default_fallback", "template", "ollama"]
     model_used: str
     fallback_triggered: bool
     fallback_reason: Optional[str] = None
@@ -249,6 +460,7 @@ class BlueprintResponse(BaseModel):
     template: TemplateRef | None = None
     parent_blueprint_id: str | None = None
     origins: list[RuleOrigin] = Field(default_factory=list)
+    offline_review: OfflineReview | None = None
 
 
 class ScoreRequest(BaseModel):
