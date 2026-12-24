@@ -7,6 +7,7 @@ never imports storage, the rule editor, scoring, profiler, or network clients.
 from __future__ import annotations
 
 import copy
+import json
 import math
 from typing import Any, get_args
 
@@ -26,7 +27,9 @@ from backend.schemas import (
 )
 
 PROMPT_VERSION = "offline-1b-v1"
+PROMPT_VERSION_1C = "offline-1c-v1"
 CATALOGUE_VERSION = "rule-catalogue-v1"
+EVIDENCE_SCHEMA_VERSION = "offline-evidence-v1"
 
 ALLOWED_INFERRED_TYPES = frozenset(get_args(ColumnIdentity.model_fields["inferred_type"].annotation))
 _PAYLOAD_TOP_KEYS = frozenset({"dataset_summary", "columns", "questionnaire"})
@@ -88,12 +91,77 @@ _ALLOWED_LIST_MAX_CHARS = 200
 __all__ = [
     "CATALOGUE_VERSION",
     "PROMPT_VERSION",
+    "PROMPT_VERSION_1C",
+    "assert_plain_json_tree",
+    "build_offline_1c_system_prompt",
     "build_offline_response_schema",
     "build_offline_system_prompt",
     "build_rule_catalogue",
+    "encode_strict_json_bytes",
+    "parse_strict_json_object",
     "validate_strict_blueprint_json",
     "validate_strict_metadata_payload",
 ]
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError("Non-finite JSON constant rejected.")
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Duplicate JSON object key rejected.")
+        obj[key] = value
+    return obj
+
+
+def parse_strict_json_object(raw_text: str) -> dict[str, Any]:
+    """Parse a JSON object strictly, rejecting duplicate keys and non-finite constants."""
+    parsed = json.loads(
+        raw_text,
+        object_pairs_hook=_no_duplicate_keys,
+        parse_constant=_reject_json_constant,
+    )
+    if type(parsed) is not dict:
+        raise ValueError("Expected JSON object.")
+    return parsed
+
+
+def encode_strict_json_bytes(payload: dict[str, Any]) -> bytes:
+    """Encode a payload as compact, strict UTF-8 JSON with non-finite values forbidden."""
+    return json.dumps(
+        payload,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8", errors="strict")
+
+
+def assert_plain_json_tree(root: Any) -> None:
+    """Reject non-plain containers/scalars before invoking serialization hooks."""
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > 64:
+            raise ValueError("Payload nesting depth exceeded.")
+        node_type = type(node)
+        if node_type is dict:
+            for key, val in dict.items(node):
+                if type(key) is not str:
+                    raise ValueError("Payload key must be a plain string.")
+                stack.append((val, depth + 1))
+        elif node_type is list:
+            for item in list.__iter__(node):
+                stack.append((item, depth + 1))
+        elif node_type in (str, int, bool, type(None)):
+            continue
+        elif node_type is float:
+            if not math.isfinite(node):
+                raise ValueError("Non-finite float rejected.")
+        else:
+            raise ValueError("Non-plain JSON value rejected.")
 
 
 def _is_strict_number(value: Any) -> bool:
@@ -224,6 +292,23 @@ def build_offline_system_prompt() -> str:
         f"Weights ({dims}): 6 finite numbers 0-100 totaling 100; positive timeliness for explicit active freshness, 0 for unavailable dimensions. Concise overall_strategy and 1-sentence dimension_rationales. Max 12 checks total across all 3 arrays. Exact column names from columns only. All required keys present, null for inactive accuracy fields, no extra keys.",
     ]
     return "\n".join(lines)
+
+
+def build_offline_1c_system_prompt() -> str:
+    """Assemble the Wave 1C system prompt retaining the full 1B catalogue and rules."""
+    base_lines = build_offline_system_prompt().split("\n")
+    base_lines[0] = (
+        f"Data Quality Blueprint Planner ({PROMPT_VERSION_1C}/{CATALOGUE_VERSION}). "
+        "Metadata and masked aggregate observations only; no raw rows."
+    )
+    addendum = [
+        "Input layout: columns entries are [name,inferred_type,null_count,unique_count] in original order.",
+        f"local_evidence (version {EVIDENCE_SCHEMA_VERSION}) holds optional details using zero-based column_index into columns.",
+        "rows_examined is the prefix sample count (at most 4096 rows), distinct from whole-sheet dataset_summary.row_count and columns counts; full_iqr_outlier_count, when present, comes from the full-column evaluated IQR summary.",
+        "Observation only: masked counts, lengths, pattern classes, frequencies, leading zeros and outlier counts highlight checks for review; business instructions alone authorize bounds, allowed lists and relationships.",
+        "Output must use exact column names from columns[i][0], never indices or tuples.",
+    ]
+    return "\n".join([*base_lines, *addendum])
 
 
 def _close_schema_objects(node: Any) -> Any:

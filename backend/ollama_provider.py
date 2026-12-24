@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 import threading
 from contextlib import contextmanager
@@ -22,9 +21,14 @@ import httpx
 from pydantic import ValidationError
 
 from backend.llm_service import LLMProvider, SYSTEM_PROMPT
+from backend.ollama_evidence import PreparedLocalEvidence, validate_prepared_local_evidence
 from backend.ollama_prompt import (
+    assert_plain_json_tree as _assert_plain_json_tree,
+    build_offline_1c_system_prompt,
     build_offline_response_schema,
     build_offline_system_prompt,
+    encode_strict_json_bytes as _encode_strict_json_bytes,
+    parse_strict_json_object as _parse_strict_json_object,
     validate_strict_blueprint_json,
     validate_strict_metadata_payload,
 )
@@ -224,64 +228,6 @@ class _TagSnapshot:
     raw_by_key: dict[str, dict[str, Any]]
     ambiguous_keys: frozenset[str]
     ordered_keys: tuple[str, ...]
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError("Non-finite JSON constant rejected.")
-
-
-def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError("Duplicate JSON object key rejected.")
-        obj[key] = value
-    return obj
-
-
-def _parse_strict_json_object(raw_text: str) -> dict[str, Any]:
-    parsed = json.loads(
-        raw_text,
-        object_pairs_hook=_no_duplicate_keys,
-        parse_constant=_reject_json_constant,
-    )
-    if not isinstance(parsed, dict):
-        raise ValueError("Expected JSON object.")
-    return parsed
-
-
-def _encode_strict_json_bytes(payload: dict[str, Any]) -> bytes:
-    return json.dumps(
-        payload,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8", errors="strict")
-
-
-def _assert_plain_json_tree(root: Any) -> None:
-    """Reject non-plain containers/scalars before invoking serialization hooks."""
-    stack: list[tuple[Any, int]] = [(root, 0)]
-    while stack:
-        node, depth = stack.pop()
-        if depth > 64:
-            raise ValueError("Payload nesting depth exceeded.")
-        node_type = type(node)
-        if node_type is dict:
-            for key, val in dict.items(node):
-                if type(key) is not str:
-                    raise ValueError("Payload key must be a plain string.")
-                stack.append((val, depth + 1))
-        elif node_type is list:
-            for item in list.__iter__(node):
-                stack.append((item, depth + 1))
-        elif node_type in (str, int, bool, type(None)):
-            continue
-        elif node_type is float:
-            if not math.isfinite(node):
-                raise ValueError("Non-finite float rejected.")
-        else:
-            raise ValueError("Non-plain JSON value rejected.")
 
 
 def _has_remote_indicators(obj: dict[str, Any], *, is_model_info: bool = False) -> bool:
@@ -943,6 +889,42 @@ class OllamaProvider(LLMProvider):
             system_prompt = SYSTEM_PROMPT
             response_format = BlueprintLLMOutput.model_json_schema()
 
+        return self._generate_validated(
+            compact_payload,
+            system_prompt=system_prompt,
+            response_format=response_format,
+            strict_columns=strict_columns,
+        )
+
+    def generate_with_evidence(self, prepared: PreparedLocalEvidence) -> BlueprintLLMOutput:
+        """Generate a strict blueprint from a validated Wave 1C prepared evidence packet."""
+        compact_payload = ""
+        strict_columns: set[str] | None = None
+        prep_failed = False
+        try:
+            compact_payload, strict_columns = validate_prepared_local_evidence(prepared)
+        except Exception:
+            prep_failed = True
+        if prep_failed or type(compact_payload) is not str or type(strict_columns) is not set:
+            raise OllamaError(
+                "invalid_response",
+                "Prepared local evidence failed validation.",
+            ) from None
+        return self._generate_validated(
+            compact_payload,
+            system_prompt=build_offline_1c_system_prompt(),
+            response_format=build_offline_response_schema(),
+            strict_columns=strict_columns,
+        )
+
+    def _generate_validated(
+        self,
+        compact_payload: str,
+        *,
+        system_prompt: str,
+        response_format: dict[str, Any],
+        strict_columns: set[str] | None,
+    ) -> BlueprintLLMOutput:
         if not _INFERENCE_LOCK.acquire(blocking=False):
             raise OllamaError("busy", "Another local Ollama generation is already in progress.")
 
