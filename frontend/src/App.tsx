@@ -13,7 +13,24 @@ import "./components/planning.css";
 import "./components/upload.css";
 import "./shell.css";
 import mark from "./dataq.svg";
-import { post,datasetPath,fetchHealth, generateBlueprint, runQualityScore, selectDatasetSheet, uploadDataset } from "./api";
+import {
+  post,
+  datasetPath,
+  fetchHealth,
+  generateBlueprint,
+  generateOfflineBlueprint,
+  previewOfflineBlueprint,
+  runQualityScore,
+  selectDatasetSheet,
+  uploadDataset,
+} from "./api";
+import {
+  isOfflineBlueprint,
+  validateOfflineBlueprintResponse,
+  validateOfflineReview,
+  validateOfflineScoreResponse,
+  type PlanningMode,
+} from "./offline";
 import BlueprintStep from "./components/BlueprintStep";
 import ContextStep from "./components/ContextStep";
 import DashboardStep from "./components/DashboardStep";
@@ -24,6 +41,7 @@ import type {
   DatasetUploadResponse,
   DimensionWeights,
   HealthResponse,
+  OfflineReview,
   QualityReportResponse,
   SuggestedRules,
 } from "./types";
@@ -55,10 +73,15 @@ export default function App() {
   const [before,setBefore]=useState<ContextQuestionnaire>();
   const [choice,pick]=useState<Choice>();
   const [useCloud, setUseCloud] = useState(false);
+  const [planningMode, setPlanningMode] = useState<PlanningMode>("local");
   const [plannedContext, setPlannedContext] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<BlueprintResponse | null>(null);
   const [editedWeights, setEditedWeights] = useState<DimensionWeights | null>(null);
   const [editedRules, setEditedRules] = useState<SuggestedRules | null>(null);
+  const [activeOfflineReview, setActiveOfflineReview] = useState<OfflineReview | null>(null);
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [reviewConfirmed, setReviewConfirmed] = useState(false);
   const [report, setOriginal] = useState<QualityReportResponse | null>(null);
   const [cleaned, setCleaned] = useState<QualityReportResponse | null>(null);
   const [isCleaning, setIsCleaning] = useState(false);
@@ -74,6 +97,40 @@ export default function App() {
   const [planError, setPlanError] = useState<string | null>(null);
   const [isScoring, setIsScoring] = useState(false);
   const [scoreError, setScoreError] = useState<string | null>(null);
+
+  const dataGen = useRef(0);
+  const planGen = useRef(0);
+  const reviewGen = useRef(0);
+  const scoreGen = useRef(0);
+  const planCtrl = useRef<AbortController | null>(null);
+  const reviewCtrl = useRef<AbortController | null>(null);
+  const scoreCtrl = useRef<AbortController | null>(null);
+
+  const cancelScore = () => {
+    scoreGen.current += 1;
+    scoreCtrl.current?.abort();
+    scoreCtrl.current = null;
+    setIsScoring(false);
+  };
+  const cancelReview = () => {
+    reviewGen.current += 1;
+    reviewCtrl.current?.abort();
+    reviewCtrl.current = null;
+    setIsPreviewing(false);
+    cancelScore();
+  };
+  const cancelPlan = () => {
+    planGen.current += 1;
+    planCtrl.current?.abort();
+    planCtrl.current = null;
+    setIsPlanning(false);
+    cancelReview();
+  };
+  useEffect(() => () => {
+    planCtrl.current?.abort();
+    reviewCtrl.current?.abort();
+    scoreCtrl.current?.abort();
+  }, []);
 
   const workspace = useRef<HTMLElement>(null);
   const previousPage = useRef({ step, dataset });
@@ -109,14 +166,21 @@ export default function App() {
   }, []);
 
   const applyNewProfileState = (res: DatasetUploadResponse) => {
+    cancelPlan();
     setDataset(res);
     setBefore(undefined);pick(undefined);
     setUseCloud(false);
+    setPlanningMode("local");
     setMaxReachedStep(1);
     setStep(1);
     setBlueprint(null);
     setEditedWeights(null);
     setEditedRules(null);
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    setPreviewError(null);
+    setPlanError(null);
+    setScoreError(null);
     setReport(null);
 
     setPlannedContext(null);
@@ -124,39 +188,50 @@ export default function App() {
   };
 
   const handleUpload = async (file: File) => {
+    const myGen = ++dataGen.current;
+    cancelPlan();
     setUploadError(null);
     setPlanError(null);
+    setPreviewError(null);
     setScoreError(null);
     setIsUploading(true);
     try {
       const res = await uploadDataset(file);
+      if (myGen !== dataGen.current) return;
       if (dataset) applyNewProfileState(res);
       else await travel("m3", () => {
+        if (myGen !== dataGen.current) return;
         applyNewProfileState(res);
         setIsUploading(false);
       });
     } catch (err) {
+      if (myGen !== dataGen.current) return;
       setUploadError(err instanceof Error ? err.message : "Failed to upload file.");
     } finally {
-      setIsUploading(false);
+      if (myGen === dataGen.current) setIsUploading(false);
     }
   };
 
   const handleSelectSheet = async (sheetName: string) => {
     if (!dataset) return;
+    const myGen = ++dataGen.current;
+    cancelPlan();
     setUploadError(null);
     setPlanError(null);
+    setPreviewError(null);
     setScoreError(null);
     setIsSwitchingSheet(true);
     try {
       const res = dataset.profile_id
         ? await selectDatasetSheet(dataset.dataset_id, sheetName, dataset.profile_id)
         : await selectDatasetSheet(dataset.dataset_id, sheetName);
+      if (myGen !== dataGen.current) return;
       applyNewProfileState(res);
     } catch (err) {
+      if (myGen !== dataGen.current) return;
       setUploadError(err instanceof Error ? err.message : "Failed to switch worksheet.");
     } finally {
-      setIsSwitchingSheet(false);
+      if (myGen === dataGen.current) setIsSwitchingSheet(false);
     }
   };
 
@@ -171,31 +246,132 @@ export default function App() {
   });
 
   const cloudAvailable = Boolean(health?.gemini_configured || health?.groq_configured);
-  const cloudEnabled = cloudAvailable && useCloud;
-  const contextKey = JSON.stringify([getNormalizedQuestionnaire(), cloudEnabled,dataset?.profile_id,!!before,choice?.match.template.template_id,choice?.match.template.version,choice?.ack]);
+  const offlineAvailable = Boolean(health?.offline_ai_enabled && dataset?.profile_id);
+  const cloudEnabled = cloudAvailable && useCloud && planningMode === "cloud";
+  const offlineEnabled = offlineAvailable && planningMode === "offline";
+  const contextKey = JSON.stringify([getNormalizedQuestionnaire(), cloudEnabled, offlineEnabled, dataset?.profile_id, !!before, choice?.match.template.template_id, choice?.match.template.version, choice?.ack]);
   const planMatches = contextKey === plannedContext;
 
   const invalidateReport = () => {
+    cancelReview();
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    setPreviewError(null);
     setReport(null);
     setScoreError(null);
     setMaxReachedStep(3);
   };
 
+  const clearOfflineIfActive = () => {
+    if (isOfflineBlueprint(blueprint) || report?.provider_used === "ollama") {
+      setReport(null);
+      setPlannedContext(null);
+      setBlueprint(null);
+      setEditedWeights(null);
+      setEditedRules(null);
+      setActiveOfflineReview(null);
+      setReviewConfirmed(false);
+      setPreviewError(null);
+      setScoreError(null);
+      setMaxReachedStep((prev) => Math.min(prev, 2));
+    }
+  };
+
+  const handleModeChange = (nextMode: PlanningMode) => {
+    cancelPlan();
+    clearOfflineIfActive();
+    setPlanError(null);
+    setPreviewError(null);
+    setScoreError(null);
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    if (nextMode === "template") {
+      setBefore(questionnaire);
+      setUseCloud(false);
+      setPlanningMode("template");
+      return;
+    }
+    if (before) setQuestionnaire(before);
+    setBefore(undefined);
+    pick(undefined);
+    setUseCloud(nextMode === "cloud" && cloudAvailable);
+    setPlanningMode(nextMode === "offline" && !offlineAvailable ? "local" : nextMode);
+  };
+
+  const handleQuestionnaireChange = (next: ContextQuestionnaire) => {
+    cancelPlan();
+    clearOfflineIfActive();
+    setPlanError(null);
+    setPreviewError(null);
+    setScoreError(null);
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    setQuestionnaire(next);
+  };
+
+  const handleSwitchToLocalBaseline = () => {
+    cancelPlan();
+    if (before) setQuestionnaire(before);
+    setBefore(undefined);
+    pick(undefined);
+    setUseCloud(false);
+    setPlanningMode("local");
+    setPlannedContext(null);
+    setBlueprint(null);
+    setEditedWeights(null);
+    setEditedRules(null);
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    setReport(null);
+    setPlanError(null);
+    setPreviewError(null);
+    setScoreError(null);
+    setMaxReachedStep(2);
+    setStep(2);
+  };
+
   const handleGenerateBlueprint = async () => {
     if (!dataset) return;
+    if (before && !choice) return;
+    cancelPlan();
+    const myGen = planGen.current;
+    const ctrl = new AbortController();
+    planCtrl.current = ctrl;
     setPlanError(null);
+    setPreviewError(null);
     setScoreError(null);
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
     setIsPlanning(true);
     try {
-      if(before&&!choice)return;
-      const res = before&&choice?await post<BlueprintResponse>(datasetPath(dataset.dataset_id)+"/apply-template",{
-        profile_id:dataset.profile_id,template_id:choice.match.template.template_id,version:choice.match.template.version,
-        acknowledge_type_changes:choice.ack,questionnaire:getNormalizedQuestionnaire()
-      }):dataset.profile_id
-        ? await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire(), cloudEnabled, dataset.profile_id)
-        : cloudEnabled
-        ? await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire())
-        : await generateBlueprint(dataset.dataset_id, getNormalizedQuestionnaire(), false);
+      const normalized = getNormalizedQuestionnaire();
+      const res = before && choice
+        ? await post<BlueprintResponse>(datasetPath(dataset.dataset_id) + "/apply-template", {
+            profile_id: dataset.profile_id,
+            template_id: choice.match.template.template_id,
+            version: choice.match.template.version,
+            acknowledge_type_changes: choice.ack,
+            questionnaire: normalized,
+          }, ctrl.signal)
+        : offlineEnabled && dataset.profile_id
+          ? await generateOfflineBlueprint(dataset.dataset_id, normalized, dataset.profile_id, ctrl.signal)
+          : dataset.profile_id
+            ? await generateBlueprint(dataset.dataset_id, normalized, cloudEnabled, dataset.profile_id)
+            : cloudEnabled
+              ? await generateBlueprint(dataset.dataset_id, normalized)
+              : await generateBlueprint(dataset.dataset_id, normalized, false);
+      if (myGen !== planGen.current) return;
+      if (offlineEnabled && dataset.profile_id) {
+        if (
+          !validateOfflineBlueprintResponse(res, {
+            dataset_id: dataset.dataset_id,
+            profile_id: dataset.profile_id,
+          })
+        ) {
+          setPlanError("Local Offline AI returned an unverified or mismatched draft. Retry or switch to the local baseline.");
+          return;
+        }
+      }
       setPlannedContext(contextKey);
       setBlueprint(res);
       setEditedWeights({ ...res.weights });
@@ -204,47 +380,168 @@ export default function App() {
         consistency_rules: res.suggested_rules.consistency_rules.map((r) => ({ ...r })),
         accuracy_rules: res.suggested_rules.accuracy_rules.map((r) => ({ ...r })),
       });
+      setActiveOfflineReview(res.offline_review ?? null);
+      setReviewConfirmed(false);
       setReport(null);
       setMaxReachedStep(3);
-      await travel("m4", () => setStep(3));
+      await travel("m4", () => {
+        if (myGen === planGen.current) setStep(3);
+      });
     } catch (err) {
+      if (myGen !== planGen.current) return;
       setPlanError(err instanceof Error ? err.message : "Failed to generate scoring blueprint.");
     } finally {
-      setIsPlanning(false);
+      if (myGen === planGen.current) {
+        planCtrl.current = null;
+        setIsPlanning(false);
+      }
+    }
+  };
+
+  const handlePreviewOffline = async () => {
+    if (!dataset || !blueprint || !editedWeights || !editedRules || !isOfflineBlueprint(blueprint) || !planMatches) return;
+    cancelReview();
+    const myGen = reviewGen.current;
+    const ctrl = new AbortController();
+    reviewCtrl.current = ctrl;
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    setPreviewError(null);
+    setScoreError(null);
+    setIsPreviewing(true);
+    const expectedDatasetId = dataset.dataset_id;
+    const expectedBlueprintId = blueprint.blueprint_id;
+    const expectedProfileId = blueprint.profile_id ?? "";
+    const weightsSnapshot = { ...editedWeights };
+    const rulesSnapshot = editedRules;
+    try {
+      const res = await previewOfflineBlueprint(
+        expectedDatasetId,
+        expectedBlueprintId,
+        {
+          blueprint_id: expectedBlueprintId,
+          weights: weightsSnapshot,
+          rules: rulesSnapshot,
+          questionnaire: getNormalizedQuestionnaire(),
+        },
+        ctrl.signal
+      );
+      if (myGen !== reviewGen.current) return;
+      if (
+        !validateOfflineReview(res, {
+          blueprint_id: expectedBlueprintId,
+          profile_id: expectedProfileId,
+          weights: weightsSnapshot,
+          rules: rulesSnapshot,
+        })
+      ) {
+        setActiveOfflineReview(null);
+        setReviewConfirmed(false);
+        setPreviewError("Local Offline AI preview returned an unverified or mismatched response. Retry or switch to the local baseline.");
+        return;
+      }
+      setActiveOfflineReview(res);
+      setReviewConfirmed(false);
+    } catch (err) {
+      if (myGen !== reviewGen.current) return;
+      setActiveOfflineReview(null);
+      setReviewConfirmed(false);
+      setPreviewError(err instanceof Error ? err.message : "Failed to preview offline changes.");
+    } finally {
+      if (myGen === reviewGen.current) {
+        reviewCtrl.current = null;
+        setIsPreviewing(false);
+      }
     }
   };
 
   const handleRunScore = async () => {
     if (!dataset || !blueprint || !editedWeights || !editedRules || !planMatches) return;
+    const offlineDraft = isOfflineBlueprint(blueprint);
+    if (offlineDraft && (!activeOfflineReview || !reviewConfirmed || isPreviewing || !activeOfflineReview.weight_report.is_usable)) {
+      return;
+    }
+    cancelScore();
+    const myGen = scoreGen.current;
+    const ctrl = new AbortController();
+    scoreCtrl.current = ctrl;
     setScoreError(null);
     setIsScoring(true);
+    const expectedDatasetId = dataset.dataset_id;
+    const expectedBlueprintId = blueprint.blueprint_id;
+    const expectedProfileId = blueprint.profile_id ?? "";
+    const expectedFingerprint = activeOfflineReview?.review_fingerprint ?? "";
+    const weightsSnapshot = { ...editedWeights };
+    const rulesSnapshot = editedRules;
+    const questionnaireSnapshot = getNormalizedQuestionnaire();
     try {
-      const res = await runQualityScore(dataset.dataset_id, {
-        blueprint_id: blueprint.blueprint_id,
-        weights: editedWeights,
-        rules: editedRules,
-        questionnaire: getNormalizedQuestionnaire(),
-      });
+      const payload = {
+        blueprint_id: expectedBlueprintId,
+        weights: weightsSnapshot,
+        rules: rulesSnapshot,
+        questionnaire: questionnaireSnapshot,
+      };
+      const res = offlineDraft && activeOfflineReview
+        ? await runQualityScore(expectedDatasetId, payload, {
+            offlineReviewFingerprint: expectedFingerprint,
+            signal: ctrl.signal,
+          })
+        : await runQualityScore(expectedDatasetId, payload);
+      if (myGen !== scoreGen.current) return;
+      if (
+        offlineDraft &&
+        !validateOfflineScoreResponse(res, {
+          dataset_id: expectedDatasetId,
+          blueprint_id: expectedBlueprintId,
+          profile_id: expectedProfileId,
+          review_fingerprint: expectedFingerprint,
+          weights: weightsSnapshot,
+          rules: rulesSnapshot,
+          questionnaire: questionnaireSnapshot,
+        })
+      ) {
+        setActiveOfflineReview(null);
+        setReviewConfirmed(false);
+        setScoreError("The saved offline score response did not match the verified approval identity.");
+        return;
+      }
       setReport(res);
       setMaxReachedStep((prev) => Math.max(prev, 4));
       setStep(4);
     } catch (err) {
-      setScoreError(err instanceof Error ? err.message : "Failed to run quality score.");
+      if (myGen !== scoreGen.current) return;
+      const msg = err instanceof Error ? err.message : "Failed to run quality score.";
+      if (offlineDraft) {
+        setReviewConfirmed(false);
+        if (/stale|review|fingerprint|profile|source|pin/i.test(msg)) {
+          setActiveOfflineReview(null);
+        }
+      }
+      setScoreError(msg);
     } finally {
-      setIsScoring(false);
+      if (myGen === scoreGen.current) {
+        scoreCtrl.current = null;
+        setIsScoring(false);
+      }
     }
   };
 
   const handleReset = () => {
+    dataGen.current += 1;
+    cancelPlan();
     setPlannedContext(null);
     setDataset(null);
     setBefore(undefined);pick(undefined);
     setUseCloud(false);
+    setPlanningMode("local");
     setMaxReachedStep(1);
     setQuestionnaire(INITIAL_QUESTIONNAIRE);
     setBlueprint(null);
     setEditedWeights(null);
     setEditedRules(null);
+    setActiveOfflineReview(null);
+    setReviewConfirmed(false);
+    setPreviewError(null);
     setReport(null);
     setUploadError(null);
     setPlanError(null);
@@ -255,13 +552,15 @@ export default function App() {
   const isContextValid =
     questionnaire.business_domain.trim().length > 0 &&
     questionnaire.business_purpose.trim().length > 0;
-  const isBusy = isUploading || isSwitchingSheet || isPlanning || isScoring || isCleaning;
+  const isBusy = isUploading || isSwitchingSheet || isPlanning || isPreviewing || isScoring || isCleaning;
 
 
   const help = useRef<HTMLDialogElement>(null);
-  const status = healthError ? "Server offline" : !health ? "Connecting…" : cloudEnabled ? "Cloud planning on" : "Local mode";
+  const status = healthError ? "Server offline" : !health ? "Connecting…" : offlineEnabled ? "Offline AI mode" : cloudEnabled ? "Cloud planning on" : "Local mode";
   const pending = isUploading ? "Reading your dataset…" : isSwitchingSheet ? "Reading worksheet…" :
-    isPlanning ? "Creating the scoring blueprint…" : isScoring ? "Checking the dataset…" :
+    isPlanning ? (offlineEnabled ? "Planning locally with Ollama…" : "Creating the scoring blueprint…") :
+    isPreviewing ? "Re-verifying offline review…" :
+    isScoring ? "Checking the dataset…" :
     isCleaning ? (cleaned ? "Preparing download…" : "Cleaning and scoring…") : "";
 
   const available = [
@@ -330,35 +629,84 @@ export default function App() {
             questionnaire={questionnaire}
             isPlanning={isPlanning}
             cloudAvailable={cloudAvailable}
+            offlineAvailable={offlineAvailable}
+            offlineMode={offlineEnabled}
             health={health}
             useCloud={cloudEnabled}
             templateMode={!!before} choice={choice}
-            onTemplate={()=>{setBefore(questionnaire);setUseCloud(false)}}
+            onModeChange={handleModeChange}
+            onRetryOffline={handleGenerateBlueprint}
+            onCancelPlanning={cancelPlan}
+            onUseLocalBaseline={handleSwitchToLocalBaseline}
+            onTemplate={()=>handleModeChange("template")}
             pick={next=>{
+              cancelPlan();
+              clearOfflineIfActive();
               if(next?.match!==choice?.match)setQuestionnaire(next?.match.template.questionnaire??before??questionnaire);
               pick(next);
             }}
-            onCloudChange={enabled=>{
-              if(before)setQuestionnaire(before);
-              setBefore(undefined);pick(undefined);setUseCloud(enabled);
-            }}
+            onCloudChange={enabled=>handleModeChange(enabled ? "cloud" : "local")}
             contextChanged={blueprint !== null && !planMatches}
             error={planError}
-            onChange={setQuestionnaire}
-            onBack={() => navigate(1)}
+            onChange={handleQuestionnaireChange}
+            onBack={() => { cancelPlan(); navigate(1); }}
             onSubmit={handleGenerateBlueprint}
           />
         )}
 
         {step === 3 && blueprint && editedWeights && editedRules && (
           <BlueprintStep key={blueprint.blueprint_id} columns={dataset?.columns.map(c=>c.name)} invalidate={invalidateReport}
+            activeOfflineReview={activeOfflineReview}
+            isPreviewing={isPreviewing}
+            previewError={previewError}
+            reviewConfirmed={reviewConfirmed}
+            onConfirmReview={setReviewConfirmed}
+            onPreviewOffline={handlePreviewOffline}
+            onSwitchBaseline={handleSwitchToLocalBaseline}
             revise={async changes=>{
+              cancelReview();
+              const myGen = reviewGen.current;
+              const ctrl = new AbortController();
+              reviewCtrl.current = ctrl;
+              setActiveOfflineReview(null);
+              setReviewConfirmed(false);
+              setPreviewError(null);
               setIsScoring(true);setScoreError(null);
+              const wasOffline = isOfflineBlueprint(blueprint);
+              const expectedDatasetId = blueprint.dataset_id;
+              const expectedProfileId = blueprint.profile_id ?? "";
+              const parentBlueprintId = blueprint.blueprint_id;
               try {
-                const next=await post<BlueprintResponse>(datasetPath(blueprint.dataset_id)+"/blueprints/"+encodeURIComponent(blueprint.blueprint_id)+"/revisions",
-                  {...changes,profile_id:blueprint.profile_id,weights:editedWeights,questionnaire:getNormalizedQuestionnaire()});
-                setBlueprint(next);setEditedRules(next.suggested_rules);setEditedWeights(next.weights);
-              } catch(e){setScoreError((e as Error).message)} finally {setIsScoring(false)}
+                const next=await post<BlueprintResponse>(datasetPath(expectedDatasetId)+"/blueprints/"+encodeURIComponent(parentBlueprintId)+"/revisions",
+                  {...changes,profile_id:expectedProfileId,weights:editedWeights,questionnaire:getNormalizedQuestionnaire()}, ctrl.signal);
+                if (myGen !== reviewGen.current) return;
+                if (
+                  wasOffline &&
+                  !validateOfflineBlueprintResponse(next, {
+                    dataset_id: expectedDatasetId,
+                    profile_id: expectedProfileId,
+                    parent_blueprint_id: parentBlueprintId,
+                  })
+                ) {
+                  setActiveOfflineReview(null);
+                  setReviewConfirmed(false);
+                  setScoreError("The revised offline blueprint failed provenance or review verification.");
+                  return;
+                }
+                setBlueprint(next);
+                setEditedRules(next.suggested_rules);
+                setEditedWeights(next.weights);
+                setActiveOfflineReview(next.offline_review ?? null);
+                setReviewConfirmed(false);
+              } catch(e){
+                if (myGen !== reviewGen.current) return;
+                setScoreError((e as Error).message);
+              } finally {
+                if (myGen === reviewGen.current) {
+                  reviewCtrl.current = null;
+                  setIsScoring(false);
+                }
+              }
             }}
             blueprint={blueprint}
             weights={editedWeights}
@@ -368,7 +716,7 @@ export default function App() {
             error={scoreError}
             onWeightsChange={(next) => { invalidateReport(); setEditedWeights(next); }}
             onRulesChange={(next) => { invalidateReport(); setEditedRules(next); }}
-            onBack={() => navigate(2)}
+            onBack={() => { cancelReview(); navigate(2); }}
             onRunScore={handleRunScore}
           />
         )}

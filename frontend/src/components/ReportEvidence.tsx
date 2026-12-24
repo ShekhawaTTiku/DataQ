@@ -1,3 +1,4 @@
+import {formatOfflineStatus} from "../offline";
 import {ReportExport} from "./ReportExport";
 import {SaveTemplate} from "./SaveTemplate";
 import {ruleLabel} from "./BlueprintStep";
@@ -123,7 +124,19 @@ export default function ReportEvidence({
         <Disclosure title="Saved run settings" className="section settings" key={"settings-" + report.run_id}>
             <dl>
               <div><dt>Planning</dt>
-                <dd className="data">{report.provider_used === "default_fallback" ? "Local baseline" : report.model_used}</dd></div>
+                <dd className="data">{report.provider_used === "default_fallback" ? "Local baseline" : report.provider_used === "ollama" ? `Offline AI · ${report.model_used}` : report.model_used}</dd></div>
+              {config.evidence?.offline_provenance && <>
+                <div><dt>Model digest</dt><dd className="data">{config.evidence.offline_provenance.model_digest}</dd></div>
+                <div><dt>Review fingerprint</dt><dd className="data">{config.evidence.offline_provenance.review_fingerprint}</dd></div>
+                <div><dt>Offline versions</dt><dd className="data">
+                  {config.evidence.offline_provenance.prompt_version}
+                  {config.evidence.offline_provenance.correction_prompt_version ? ` / ${config.evidence.offline_provenance.correction_prompt_version}` : ""}
+                  {` / ${config.evidence.offline_provenance.catalogue_version} / ${config.evidence.offline_provenance.evidence_version}`}
+                </dd></div>
+                <div><dt>Offline verification</dt><dd>
+                  {formatOfflineStatus(config.evidence.offline_provenance.final_status)} · retries {config.evidence.offline_provenance.retry_count} · corrections {config.evidence.offline_provenance.correction_count} · excluded {config.evidence.offline_provenance.excluded_count} · unresolved {config.evidence.offline_provenance.unresolved_issue_count}
+                </dd></div>
+              </>}
               <div><dt>Source</dt><dd className="data">{config.filename} {config.selected_sheet}</dd></div>
               <div><dt>Scoring reference</dt>
                 <dd className="data">{new Date(config.reference_utc).toUTCString()} (v{config.scoring_version})</dd></div>

@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
-import type { BlueprintResponse, ContextQuestionnaire, DimensionKey, DimensionWeights, SuggestedRules } from "../types";
+import type { BlueprintResponse, ContextQuestionnaire, DimensionKey, DimensionWeights, OfflineReview, SuggestedRules } from "../types";
+import { isOfflineBlueprint } from "../offline";
+import { OfflineReviewPanel } from "./OfflineReview";
 import { Button } from "./ui/Button";
 import { Alert, Disclosure, Ledger, RequestError } from "./ui/Controls";
 import { useListExpansion } from "./useListExpansion";
@@ -9,6 +11,13 @@ interface BlueprintStepProps {
   columns?:string[];
   revise?:(changes:Changes)=>void;
   invalidate?:()=>void;
+  activeOfflineReview?: OfflineReview | null;
+  isPreviewing?: boolean;
+  previewError?: string | null;
+  reviewConfirmed?: boolean;
+  onConfirmReview?: (confirmed: boolean) => void;
+  onPreviewOffline?: () => void;
+  onSwitchBaseline?: () => void;
   questionnaire?: ContextQuestionnaire;
   blueprint: BlueprintResponse;
   weights: DimensionWeights;
@@ -45,6 +54,8 @@ export function ruleLabel(rule: SuggestedRules[keyof SuggestedRules][number]) {
 
 export default function BlueprintStep({
   blueprint, questionnaire, columns,revise,invalidate,
+  activeOfflineReview = null, isPreviewing = false, previewError = null,
+  reviewConfirmed = false, onConfirmReview, onPreviewOffline, onSwitchBaseline,
   weights,
   rules,
   isScoring,
@@ -67,8 +78,25 @@ export default function BlueprintStep({
   const checks = GROUPS.flatMap(({key}) => [...rules[key]]);
   const enabledRules = checks.filter((rule) => rule.enabled).length;
   const local = blueprint.provider_used === "default_fallback";
+  const offline = isOfflineBlueprint(blueprint);
+  const initialOffline = blueprint.offline_review ?? null;
+  const offlineReady = !offline || Boolean(
+    activeOfflineReview &&
+    !dirty &&
+    !isPreviewing &&
+    activeOfflineReview.weight_report.is_usable &&
+    reviewConfirmed
+  );
 
-  const provider = blueprint.template ? "Saved template · "+blueprint.template.name+" v"+blueprint.template.version : local ? "Planned on this computer" : blueprint.provider_used === "gemini" ? "Planned by Gemini" : "Planned by Groq";
+  const provider = blueprint.template
+    ? "Saved template · "+blueprint.template.name+" v"+blueprint.template.version
+    : offline
+      ? "Planned offline by local Ollama"
+      : local
+        ? "Planned on this computer"
+        : blueprint.provider_used === "gemini"
+          ? "Planned by Gemini"
+          : "Planned by Groq";
   const ruleCounts: Record<DimensionKey, number> = {
     completeness: 1, uniqueness: 1,
     validity: rules.validity_checks.filter(rule => rule.enabled).length,
@@ -114,7 +142,7 @@ export default function BlueprintStep({
   return (
     <fieldset disabled={isScoring} className="blueprint">
       <legend className="sr-only">Scoring plan</legend>
-      <h1 tabIndex={-1}>{blueprint.template?"Template":local ? "Local" : "AI"} scoring blueprint review</h1>
+      <h1 tabIndex={-1}>{blueprint.template?"Template":offline?"Offline AI":local ? "Local" : "AI"} scoring blueprint review</h1>
       <p className="provenance"><strong>{provider}</strong>{!local && <> <span className="data">{blueprint.model_used}</span></>}</p>
       {blueprint.fallback_triggered && blueprint.fallback_reason && (
         <Alert kind="caution"><strong>Planning switched automatically.</strong> {blueprint.fallback_reason}</Alert>
@@ -203,16 +231,34 @@ export default function BlueprintStep({
       </Disclosure>
       {columns && revise && blueprint.profile_id && <RuleStudio plan={blueprint} columns={columns} rules={rules}
         valid={isSumValid} dirty={dirty} change={v=>{change(v);invalidate?.()}} apply={revise}/>}
+      {offline && initialOffline && onPreviewOffline && onConfirmReview && onSwitchBaseline && (
+        <OfflineReviewPanel
+          initialReview={initialOffline}
+          activeReview={activeOfflineReview}
+          currentWeights={weights}
+          currentRules={rules}
+          isPreviewing={isPreviewing}
+          isSumValid={isSumValid}
+          studioDirty={dirty}
+          previewError={previewError}
+          confirmed={reviewConfirmed}
+          busy={isScoring}
+          onConfirmChange={onConfirmReview}
+          onPreview={onPreviewOffline}
+          onSwitchBaseline={onSwitchBaseline}
+        />
+      )}
       {dirty&&<p>Apply or cancel your rule changes before scoring.</p>}
       {blueprint.parent_blueprint_id&&!dirty&&<p role="status">Review the revised checks before running them.</p>}
       {error && <RequestError message={error}>Check your weights and rules before trying again.</RequestError>}
       <div className="split step-actions">
         <Button onClick={onBack}>Back to context</Button>
         <div className="action-dock">
-          {isSumValid ? <span className="detail">DataQ runs these checks locally.</span> :
-            <span className="detail">Weights must total 100%.</span>}
-          <Button ref={scoreAction} variant="primary" onClick={onRunScore} disabled={!isSumValid||dirty}
-            aria-describedby={!isSumValid ? "weight-reason" : undefined} busyLabel={isScoring ? "Scoring dataset…" : undefined}>Run quality checks</Button>
+          {!isSumValid ? <span className="detail">Weights must total 100%.</span> :
+            offline && !offlineReady ? <span id="offline-confirm-reason" className="detail">Preview and confirm the current offline review to run checks.</span> :
+            <span className="detail">DataQ runs these checks locally.</span>}
+          <Button ref={scoreAction} variant="primary" onClick={onRunScore} disabled={!isSumValid||dirty||!offlineReady||isPreviewing}
+            aria-describedby={!isSumValid ? "weight-reason" : offline && !offlineReady ? "offline-confirm-reason" : undefined} busyLabel={isScoring ? "Scoring dataset…" : undefined}>Run quality checks</Button>
         </div>
       </div>
     </fieldset>

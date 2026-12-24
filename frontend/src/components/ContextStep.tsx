@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { OFFLINE_ENDPOINT, OFFLINE_MODEL_DIGEST, OFFLINE_MODEL_NAME, digestPrefix, type PlanningMode } from "../offline";
 import type { ContextQuestionnaire, DatasetUploadResponse, FreshnessOption, HealthResponse } from "../types";
 import { Button } from "./ui/Button";
 import { Disclosure, Field, Ledger, RequestError } from "./ui/Controls";
@@ -7,8 +8,14 @@ import { providers } from "./Method";
 import {TemplatePicker,type Choice} from "./TemplatePicker";
 interface ContextStepProps {
   templateMode?:boolean;
+  offlineMode?:boolean;
+  offlineAvailable?:boolean;
   choice?:Choice;
   onTemplate?:()=>void;
+  onModeChange?:(mode: PlanningMode)=>void;
+  onRetryOffline?:()=>void;
+  onCancelPlanning?:()=>void;
+  onUseLocalBaseline?:()=>void;
   pick?:(c?:Choice)=>void;
   health?: HealthResponse | null;
   dataset: DatasetUploadResponse;
@@ -44,7 +51,7 @@ const FRESHNESS_OPTIONS: { value: FreshnessOption; label: string; hint: string }
 
 
 export default function ContextStep({
-  templateMode,choice,onTemplate,pick,dataset, health, questionnaire, isPlanning, useCloud = false, cloudAvailable = false,
+  templateMode,offlineMode=false,offlineAvailable=false,choice,onTemplate,onModeChange,onRetryOffline,onCancelPlanning,onUseLocalBaseline,pick,dataset, health, questionnaire, isPlanning, useCloud = false, cloudAvailable = false,
   onCloudChange, contextChanged = false, error, onChange, onBack, onSubmit,
 }: ContextStepProps) {
   const [purposeError, setPurposeError] = useState<string | null>(null);
@@ -52,6 +59,14 @@ export default function ContextStep({
   const isCompulsoryValid =
     questionnaire.business_domain.trim().length > 0 &&
     questionnaire.business_purpose.trim().length > 0;
+  const selectMode = (mode: PlanningMode) => {
+    if (onModeChange) {
+      onModeChange(mode);
+      return;
+    }
+    if (mode === "template") onTemplate?.();
+    else onCloudChange?.(mode === "cloud");
+  };
 
   // Sort columns so detected datetime columns appear first in the Date selector
   const dateSortedColumns = [...dataset.columns].sort((a, b) => {
@@ -90,20 +105,27 @@ export default function ContextStep({
             <h2 className="title">Why we ask</h2>
             <p>{useCloud
               ? "The cloud planner uses your answers to suggest weights and checks. You can review them before scoring."
-              : "DataQ saves your purpose for reference. Local checks use standard weights, column types and names. Choose a key or date to check duplicates or freshness."}</p>
+              : offlineMode
+                ? "Offline AI runs on this computer via local Ollama with a pinned model and aggregate-only evidence. Review every proposed check before scoring."
+                : "DataQ saves your purpose for reference. Local checks use standard weights, column types and names. Choose a key or date to check duplicates or freshness."}</p>
             <fieldset className="plan-mode">
               <legend className="title">Planning</legend>
               <label className="check-label">
-                <input type="radio" name="planning" checked={!useCloud&&!templateMode} onChange={() => onCloudChange?.(false)}/>
+                <input type="radio" name="planning" checked={!useCloud&&!templateMode&&!offlineMode} onChange={() => selectMode("local")}/>
                 Plan on this computer
               </label>
               <label className="check-label">
                 <input id="planning-mode" type="radio" name="planning" aria-describedby="mode-hint"
-                  checked={useCloud} disabled={!cloudAvailable} onChange={() => onCloudChange?.(true)}/>
+                  checked={useCloud&&!offlineMode&&!templateMode} disabled={!cloudAvailable} onChange={() => selectMode("cloud")}/>
                 Plan with a cloud model
               </label>
+              {offlineAvailable&&<label className="check-label">
+                <input id="planning-mode-offline" type="radio" name="planning" aria-describedby="mode-hint"
+                  checked={offlineMode&&!templateMode} onChange={() => selectMode("offline")}/>
+                Plan offline with local Qwen3.5
+              </label>}
               {dataset.profile_id&&onTemplate&&<label className="check-label">
-                <input type="radio" name="planning" checked={!!templateMode} onChange={onTemplate}/>Use saved template
+                <input type="radio" name="planning" checked={!!templateMode} onChange={() => selectMode("template")}/>Use saved template
               </label>}
               {useCloud && <Ledger className="planner-data" label="Data shared with the planner">
                 <tbody>
@@ -113,8 +135,18 @@ export default function ContextStep({
                   <tr><th scope="row">Never sent</th><td>Cell values, previews, minimum and maximum values, file or worksheet names. Analytics, outliers, analyst rules, templates and history stay local.</td></tr>
                 </tbody>
               </Ledger>}
+              {offlineMode && <Ledger className="planner-data" label="Data sent to local Ollama">
+                <tbody>
+                  <tr><th scope="row">Pinned model</th><td><span className="data">{OFFLINE_MODEL_NAME}</span> (digest <span className="data offline-hash">{digestPrefix(OFFLINE_MODEL_DIGEST)}</span>; full pin shown at review).</td></tr>
+                  <tr><th scope="row">Readiness</th><td>Configured on this server — model readiness is verified only when you request a draft.</td></tr>
+                  <tr><th scope="row">Sent locally</th><td>Table size, column names, types, null/unique counts, bounded aggregate evidence (prefix sample up to 4,096 rows) and your answers to <span className="data">{OFFLINE_ENDPOINT}</span>.</td></tr>
+                  <tr><th scope="row">Never sent</th><td>Raw rows, cell values, previews, min/max bounds, filenames, worksheet names, or cloud requests.</td></tr>
+                  <tr><th scope="row">Limits</th><td>May take up to a few minutes. Structural warnings or oversized prompts stop before calling Ollama. Review and confirmation are required before scoring. No silent fallback.</td></tr>
+                </tbody>
+              </Ledger>}
               <p className="detail" id="mode-hint">
                 {useCloud ? <>{providers(health) || "Gemini or Groq"} can plan these checks. Leave out private details. If DataQ detects sensitive patterns, it plans locally.</>
+                  : offlineMode ? <>If local Ollama is unavailable, busy, unsafe, or returns no usable draft, DataQ stops with an error so you can retry or switch to the local baseline explicitly.</>
                   : <>Your answers stay on the computer running DataQ. {!cloudAvailable && "No cloud provider is configured. Planning runs locally."}</>}
               </p>
             </fieldset>
@@ -192,7 +224,9 @@ export default function ContextStep({
                   <span aria-hidden="true" className="data">5</span>
                   <Field id="ctx-notes" label="Critical columns or business rules" helper={useCloud
                     ? "Describe expected formats or relationships. Leave out personal details."
-                    : "Local mode saves these notes for reference. Only cloud planning can suggest checks from them."}>
+                    : offlineMode
+                      ? "Describe explicit formats, bounds, or allowed values for local Offline AI to verify. Leave out secrets."
+                      : "Local mode saves these notes for reference. Only cloud planning can suggest checks from them."}>
                     <textarea id="ctx-notes" rows={3} maxLength={2000} value={q.critical_rules_notes ?? ""} aria-describedby="ctx-notes-hint"
                       onChange={event=>onChange({...q, critical_rules_notes:event.target.value || null})}
                       placeholder="For example, the ship date must be on or after the order date."/>
@@ -207,13 +241,22 @@ export default function ContextStep({
         </div>
       </fieldset>
       {contextChanged && <p role="status" className="detail">Your answers or planning mode changed. Generate a new blueprint to continue.</p>}
-      {error && <RequestError message={error}>Review your answers and try again.</RequestError>}
+      {error && <>
+        <RequestError message={error}>Review your answers and try again.</RequestError>
+        {offlineMode && <div className="offline-recovery">
+          {onRetryOffline && <Button variant="secondary" disabled={isPlanning||!isCompulsoryValid} onClick={onRetryOffline}>Retry offline AI</Button>}
+          {onUseLocalBaseline && <Button variant="secondary" disabled={isPlanning} onClick={onUseLocalBaseline}>Switch to local baseline</Button>}
+        </div>}
+      </>}
       <div className="split step-actions">
         <Button onClick={onBack} disabled={isPlanning}>Back to profile</Button>
         <div className="action-dock">
+          {isPlanning && offlineMode && onCancelPlanning && (
+            <Button variant="secondary" onClick={onCancelPlanning}>Cancel request</Button>
+          )}
           {!isCompulsoryValid && <p id="context-reason" className="detail">Choose a domain and enter a purpose to continue.</p>}
           <Button variant="primary" type="submit" disabled={!isCompulsoryValid||!ready||isPlanning} aria-describedby={isCompulsoryValid ? undefined : "context-reason"}
-            busyLabel={isPlanning ? "Creating blueprint…" : undefined}>{templateMode?"Apply template":useCloud ? "Generate AI scoring blueprint" : "Generate local blueprint"}</Button>
+            busyLabel={isPlanning ? (offlineMode ? "Planning locally…" : "Creating blueprint…") : undefined}>{templateMode?"Apply template":offlineMode?"Generate offline AI blueprint":useCloud ? "Generate AI scoring blueprint" : "Generate local blueprint"}</Button>
         </div>
       </div>
     </form>

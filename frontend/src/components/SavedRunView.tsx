@@ -1,4 +1,5 @@
 import {useState} from "react";
+import {digestPrefix} from "../offline";
 import type {RunSummary,QualityReportResponse} from "../types";
 import {downloadCleaned,runPath} from "../api";
 import {useSaved} from "./useSaved";
@@ -18,6 +19,9 @@ export function SavedRunView({item,busy,onBusy}:{item:RunSummary;busy:boolean;on
     columns:[],preview_rows:[],overall_null_percentage:0};
   return <>
     <p className="data">{item.created_at} · {item.kind} · {item.provider_used}</p>
+    {data.provider_used==="ollama"&&data.approved_config?.evidence?.offline_provenance&&<p className="detail saved-provenance">
+      Offline AI: <span className="data">{data.model_used}</span> ({digestPrefix(data.approved_config.evidence.offline_provenance.model_digest)})
+    </p>}
     <ReportEvidence saved dataset={dataset} original={source.data??data} cleaned={copy?data:null}
       busy={busy} onBusy={onBusy} onCleaned={()=>{}} onBackToBlueprint={()=>{}} onAnalyzeNew={()=>{}}/>
     {copy&&<section className="flow"><h2>What changed</h2>

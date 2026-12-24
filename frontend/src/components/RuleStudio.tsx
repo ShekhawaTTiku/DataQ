@@ -82,6 +82,7 @@ export function RuleStudio({plan,rules,columns,change,apply,valid,dirty}:{
     <div className="actions">{["validity","consistency","accuracy"].map(kind=>
       <Button key={kind} disabled={custom.length>=100} onClick={()=>update([...custom,blank(kind)])}>Add {kind} rule</Button>)}</div>
     {dirty&&<div className="actions">
+      <span className="detail" role="status">Pending edits — not applied yet.</span>
       <Button variant="secondary" disabled={!valid||custom.some(problem)} onClick={()=>apply({
         custom:custom.map(row=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!=null)) as Row),
         switches:fixed.map(r=>({id:r.id,enabled:r.enabled&&!off.includes(r.id)}))

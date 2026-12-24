@@ -55,6 +55,9 @@ export function PrivacyLedger({ health }: { health?: HealthResponse | null }) {
     </Ledger>
     <p className="detail">{configured ? configured + " can propose your blueprint. " : health ? "No cloud provider is configured. " : ""}
       If sensitive patterns are detected, or no provider answers, DataQ plans on this computer.</p>
+    {health?.offline_ai_enabled && <p className="detail">
+      Optional Offline AI is enabled on this server using pinned local model <span className="data">qwen3.5:4b-q4_K_M</span> at <span className="data">http://127.0.0.1:11434</span>. It sends only metadata and bounded aggregate counts locally, never raw rows or cloud requests.
+    </p>}
   </>;
 }
 

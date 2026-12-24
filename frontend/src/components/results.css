@@ -153,3 +153,5 @@
 @media (forced-colors: active) {
   .final-score::before, .final-score::after, .unassessed > summary::before { forced-color-adjust: none; background: CanvasText !important; }
 }
+.saved-provenance { overflow-wrap: anywhere; color: var(--ink-2); }
+.settings dd.data { overflow-wrap: anywhere; word-break: break-word; }
