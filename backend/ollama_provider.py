@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 from contextlib import contextmanager
@@ -18,8 +19,21 @@ from typing import Any, Iterator, Literal
 
 import httpx
 
+from pydantic import ValidationError
+
 from backend.llm_service import LLMProvider, SYSTEM_PROMPT
+from backend.ollama_prompt import (
+    build_offline_response_schema,
+    build_offline_system_prompt,
+    validate_strict_blueprint_json,
+    validate_strict_metadata_payload,
+)
 from backend.schemas import BlueprintLLMOutput
+
+ProviderVariant = Literal["1a", "1a_control", "1b"]
+_VALID_VARIANTS = frozenset({"1a", "1a_control", "1b"})
+OllamaErrorReason = Literal["draft_rejected"]
+_VALID_ERROR_REASONS = frozenset({"draft_rejected"})
 
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 QWEN35_MODEL_NAME = "qwen3.5:4b-q4_K_M"
@@ -122,10 +136,19 @@ __all__ = [
 class OllamaError(RuntimeError):
     """Sanitized error raised by the isolated Ollama provider."""
 
-    def __init__(self, code: OllamaErrorCode, message: str) -> None:
+    def __init__(
+        self,
+        code: OllamaErrorCode,
+        message: str,
+        *,
+        reason: OllamaErrorReason | None = None,
+    ) -> None:
         if code not in _VALID_ERROR_CODES:
             raise ValueError("Unsupported Ollama error code.")
+        if reason is not None and reason not in _VALID_ERROR_REASONS:
+            raise ValueError("Unsupported Ollama error reason.")
         self.code: OllamaErrorCode = code
+        self.reason: OllamaErrorReason | None = reason
         self.message = message
         super().__init__(message)
 
@@ -234,6 +257,31 @@ def _encode_strict_json_bytes(payload: dict[str, Any]) -> bytes:
         ensure_ascii=False,
         allow_nan=False,
     ).encode("utf-8", errors="strict")
+
+
+def _assert_plain_json_tree(root: Any) -> None:
+    """Reject non-plain containers/scalars before invoking serialization hooks."""
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > 64:
+            raise ValueError("Payload nesting depth exceeded.")
+        node_type = type(node)
+        if node_type is dict:
+            for key, val in dict.items(node):
+                if type(key) is not str:
+                    raise ValueError("Payload key must be a plain string.")
+                stack.append((val, depth + 1))
+        elif node_type is list:
+            for item in list.__iter__(node):
+                stack.append((item, depth + 1))
+        elif node_type in (str, int, bool, type(None)):
+            continue
+        elif node_type is float:
+            if not math.isfinite(node):
+                raise ValueError("Non-finite float rejected.")
+        else:
+            raise ValueError("Non-plain JSON value rejected.")
 
 
 def _has_remote_indicators(obj: dict[str, Any], *, is_model_info: bool = False) -> bool:
@@ -678,15 +726,21 @@ def discover_models(*, transport: httpx.BaseTransport | None = None) -> list[Loc
     return verified
 
 
-def _build_chat_body(model: LocalModel, compact_payload: str) -> dict[str, Any]:
+def _build_chat_body(
+    model: LocalModel,
+    compact_payload: str,
+    *,
+    system_prompt: str = SYSTEM_PROMPT,
+    response_format: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": model.name,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": compact_payload},
         ],
         "stream": False,
-        "format": BlueprintLLMOutput.model_json_schema(),
+        "format": response_format if response_format is not None else BlueprintLLMOutput.model_json_schema(),
         "keep_alive": KEEP_ALIVE,
         "options": {
             "num_ctx": NUM_CTX,
@@ -704,6 +758,8 @@ def _parse_chat_blueprint(
     expected_model: str,
     expected_digest: str,
     chat_payload: dict[str, Any],
+    *,
+    strict_columns: set[str] | None = None,
 ) -> BlueprintLLMOutput:
     if _has_remote_indicators(chat_payload):
         raise OllamaError("invalid_response", "Local model response contained remote runtime indicators.")
@@ -723,18 +779,36 @@ def _parse_chat_blueprint(
 
     if chat_payload.get("done") is not True:
         raise OllamaError("invalid_response", "Local model response did not complete.")
-    if chat_payload.get("done_reason") != "stop":
-        raise OllamaError("invalid_response", "Local model response stopped before normal completion.")
 
+    done_reason = chat_payload.get("done_reason")
     message = chat_payload.get("message")
     if not isinstance(message, dict) or _has_remote_indicators(message):
         raise OllamaError("invalid_response", "Local model response message was invalid.")
     if message.get("role") != "assistant":
         raise OllamaError("invalid_response", "Local model response message was invalid.")
 
-    content = message.get("content")
-    if not isinstance(content, str) or not content.strip():
-        raise OllamaError("invalid_response", "Local model returned empty content.")
+    # Require an assistant message with plain string content before attributing
+    # stop or length outcomes to the model draft.
+    if "content" not in message or type(message["content"]) is not str:
+        raise OllamaError("invalid_response", "Local model response message content was invalid.")
+    content = message["content"]
+
+    draft_reason: OllamaErrorReason | None = "draft_rejected" if strict_columns is not None else None
+    if done_reason == "length":
+        raise OllamaError(
+            "invalid_response",
+            "Local model response stopped at output length limit.",
+            reason=draft_reason,
+        )
+    if done_reason != "stop":
+        raise OllamaError("invalid_response", "Local model response stopped before normal completion.")
+
+    if not content.strip():
+        raise OllamaError(
+            "invalid_response",
+            "Local model returned empty content.",
+            reason=draft_reason,
+        )
 
     parsed: dict[str, Any] | None = None
     parse_failed = False
@@ -743,16 +817,49 @@ def _parse_chat_blueprint(
     except (json.JSONDecodeError, ValueError, RecursionError):
         parse_failed = True
     if parse_failed or parsed is None:
-        raise OllamaError("invalid_response", "Local model returned malformed or contradictory blueprint JSON.") from None
+        raise OllamaError(
+            "invalid_response",
+            "Local model returned malformed or contradictory blueprint JSON.",
+            reason=draft_reason,
+        ) from None
 
     blueprint: BlueprintLLMOutput | None = None
     validation_failed = False
+    internal_validation_failed = False
+    if strict_columns is not None:
+        try:
+            blueprint = validate_strict_blueprint_json(parsed, strict_columns)
+        except (ValueError, ValidationError, RecursionError):
+            validation_failed = True
+        except Exception:
+            internal_validation_failed = True
+        if internal_validation_failed:
+            raise OllamaError(
+                "invalid_response",
+                "Local model blueprint validation failed internally.",
+            ) from None
+        if validation_failed:
+            raise OllamaError(
+                "invalid_response",
+                "Local model returned an invalid blueprint schema.",
+                reason="draft_rejected",
+            ) from None
+        if type(blueprint) is not BlueprintLLMOutput:
+            raise OllamaError(
+                "invalid_response",
+                "Local model blueprint validation returned an invalid result.",
+            ) from None
+        return blueprint
+
     try:
         blueprint = BlueprintLLMOutput.model_validate(parsed)
     except Exception:
         validation_failed = True
     if validation_failed or blueprint is None:
-        raise OllamaError("invalid_response", "Local model returned an invalid blueprint schema.") from None
+        raise OllamaError(
+            "invalid_response",
+            "Local model returned an invalid blueprint schema.",
+        ) from None
 
     return blueprint
 
@@ -767,11 +874,19 @@ class OllamaProvider(LLMProvider):
         model: LocalModel,
         *,
         transport: httpx.BaseTransport | None = None,
+        variant: ProviderVariant = "1a",
     ) -> None:
         if not isinstance(model, LocalModel):
             raise TypeError("model must be a LocalModel instance.")
+        if type(variant) is not str or variant not in _VALID_VARIANTS:
+            raise ValueError("Unsupported Ollama provider variant.")
         self._model = model
         self._transport = transport
+        self._variant: ProviderVariant = variant
+
+    @property
+    def variant(self) -> ProviderVariant:
+        return self._variant
 
     @property
     def model_name(self) -> str:
@@ -782,18 +897,51 @@ class OllamaProvider(LLMProvider):
         return self._model.digest
 
     def generate(self, prompt_payload: dict[str, Any]) -> BlueprintLLMOutput:
-        if not isinstance(prompt_payload, dict):
-            raise OllamaError("invalid_response", "Prompt payload must be a JSON object.")
+        if self._variant in ("1a_control", "1b"):
+            if type(prompt_payload) is not dict:
+                raise OllamaError(
+                    "invalid_response",
+                    "Prompt payload did not satisfy strict metadata allowlist.",
+                )
+            compact_payload = ""
+            strict_columns: set[str] | None = None
+            prep_failed = False
+            try:
+                _assert_plain_json_tree(prompt_payload)
+                compact_bytes = _encode_strict_json_bytes(prompt_payload)
+                compact_payload = compact_bytes.decode("utf-8", errors="strict")
+                # Validate the exact immutable serialized JSON snapshot (with
+                # duplicate-key protection) that will be sent as messages[1].
+                snapshot_obj = _parse_strict_json_object(compact_payload)
+                strict_columns = validate_strict_metadata_payload(snapshot_obj)
+            except Exception:
+                prep_failed = True
+            if prep_failed or strict_columns is None:
+                raise OllamaError(
+                    "invalid_response",
+                    "Prompt payload did not satisfy strict metadata allowlist.",
+                ) from None
+            system_prompt = (
+                build_offline_system_prompt() if self._variant == "1b" else SYSTEM_PROMPT
+            )
+            response_format = build_offline_response_schema()
+        else:
+            if not isinstance(prompt_payload, dict):
+                raise OllamaError("invalid_response", "Prompt payload must be a JSON object.")
 
-        compact_payload = ""
-        encode_failed = False
-        try:
-            compact_bytes = _encode_strict_json_bytes(prompt_payload)
-            compact_payload = compact_bytes.decode("utf-8", errors="strict")
-        except (TypeError, ValueError, UnicodeEncodeError, UnicodeDecodeError, RecursionError):
-            encode_failed = True
-        if encode_failed:
-            raise OllamaError("invalid_response", "Prompt payload could not be serialized as valid UTF-8 JSON.") from None
+            compact_payload = ""
+            encode_failed = False
+            try:
+                compact_bytes = _encode_strict_json_bytes(prompt_payload)
+                compact_payload = compact_bytes.decode("utf-8", errors="strict")
+            except (TypeError, ValueError, UnicodeEncodeError, UnicodeDecodeError, RecursionError):
+                encode_failed = True
+            if encode_failed:
+                raise OllamaError("invalid_response", "Prompt payload could not be serialized as valid UTF-8 JSON.") from None
+
+            strict_columns = None
+            system_prompt = SYSTEM_PROMPT
+            response_format = BlueprintLLMOutput.model_json_schema()
 
         if not _INFERENCE_LOCK.acquire(blocking=False):
             raise OllamaError("busy", "Another local Ollama generation is already in progress.")
@@ -829,7 +977,12 @@ class OllamaProvider(LLMProvider):
                         "Selected local model failed compatibility verification.",
                     )
 
-            chat_body = _build_chat_body(self._model, compact_payload)
+            chat_body = _build_chat_body(
+                self._model,
+                compact_payload,
+                system_prompt=system_prompt,
+                response_format=response_format,
+            )
             with _open_session(self._transport, CHAT_TIMEOUT) as (client, active_transport):
                 chat_payload = _request_json(
                     client,
@@ -840,12 +993,36 @@ class OllamaProvider(LLMProvider):
                     http_error_code="invalid_response",
                     not_found_code="model_unavailable",
                 )
-            blueprint = _parse_chat_blueprint(self._model.name, self._model.digest, chat_payload)
+            blueprint: BlueprintLLMOutput | None = None
+            draft_rejected_msg: str | None = None
+            try:
+                blueprint = _parse_chat_blueprint(
+                    self._model.name,
+                    self._model.digest,
+                    chat_payload,
+                    strict_columns=strict_columns,
+                )
+            except OllamaError as exc:
+                if (
+                    strict_columns is not None
+                    and exc.code == "invalid_response"
+                    and exc.reason == "draft_rejected"
+                ):
+                    draft_rejected_msg = exc.message
+                else:
+                    raise
 
             with _open_session(self._transport, METADATA_TIMEOUT) as (client, active_transport):
                 post_tags = _fetch_tags(client, active_transport)
                 _verify_selected_tag(post_tags, self._model, phase="during generation")
 
+            if draft_rejected_msg is not None:
+                raise OllamaError(
+                    "invalid_response",
+                    draft_rejected_msg,
+                    reason="draft_rejected",
+                ) from None
+            assert blueprint is not None
             return blueprint
         finally:
             _INFERENCE_LOCK.release()
