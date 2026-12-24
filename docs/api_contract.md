@@ -4,7 +4,7 @@ The default base URL is `http://127.0.0.1:8000`. The running server exposes [int
 
 ## Health
 
-`GET /api/health` returns `status`, `gemini_configured`, `gemini_model`, `groq_configured` and `groq_model`. Configuration flags only check for a non-placeholder key. This request makes no provider calls.
+`GET /api/health` returns `status`, `gemini_configured`, `gemini_model`, `groq_configured`, `groq_model` and `offline_ai_enabled` (Boolean, defaults to `false`). Configuration flags only check for a non-placeholder key or server toggle. This request makes no provider or Ollama calls.
 
 ## Upload and worksheet selection
 
@@ -127,3 +127,54 @@ Let D be /api/datasets/{dataset_id} and R be D/runs/{run_id}. The [wire contract
 | GET /api/trends | group_by source, schema or template and corresponding group_key. Optional template version, kind original or cleaned. Oldest first, limit 1–250. |
 
 Both history queries accept from_utc inclusive, to_utc exclusive and a filter-bound cursor. Continue with next_cursor until null. Analytics, rules, templates, reports and history remain local. Template notes survive source retention.
+
+## Opt-in Offline AI (local Ollama)
+
+Offline AI planning is **disabled by default**. To enable it on the server, set `OFFLINE_AI_ENABLED=true` in the server process environment (or `.env`) alongside an already running, cloud-disabled (`OLLAMA_NO_CLOUD=1`) local Ollama daemon at `http://127.0.0.1:11434` holding the pinned model `qwen3.5:4b-q4_K_M` (`d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`). `GET /api/health` reports `offline_ai_enabled: true` when configured, without probing Ollama; model readiness is verified only during an explicit offline planning request.
+
+| Route | Contract |
+|---|---|
+| `POST /api/datasets/{dataset_id}/blueprint?mode=offline&use_cloud=false&expected_profile_id=<profile_id>` | Same `ContextQuestionnaire` JSON body. `use_cloud` may be omitted or `false`; `use_cloud=true`, unknown/blank/duplicate query params (including arbitrary `model`, `digest`, `url`, `base_url`, `ollama_url`, `provider` overrides), or missing/blank `expected_profile_id` return `422`. Disabled mode returns `409` (`offline_disabled`). Returns `BlueprintResponse` with `provider_used: "ollama"`, exact `model_used`, `fallback_triggered: false`, and typed `offline_review` (including `review_fingerprint`). No grade or run is created. |
+| `POST /api/datasets/{dataset_id}/blueprints/{blueprint_id}/preview` | Strict `ScoreInput` body for offline drafts only (no query params). Re-runs `reverify_draft` against the verified source bytes and current weights/rule switches without model calls, writes, or scoring. Returns updated `OfflineReview` with a new canonical `review_fingerprint`. Preserves original `initial_draft`, `initial_corrections`, `excluded_rules`, and `omitted_rules`, and never silently replaces analyst weights. |
+| `POST /api/datasets/{dataset_id}/score` | For `provider_used: "ollama"` drafts (including Rule Studio children), requires header `X-DataQ-Offline-Review: <64-hex review_fingerprint>`. Recomputes the fingerprint server-side and rejects missing, malformed, duplicate, or stale headers (`409 stale_review`) and unusable all-unavailable weights (`422 no_usable_weight`) without saving a run. Persists `evidence.offline_provenance` atomically inside `approval_hash`. Non-offline blueprints reject this header (`422`). |
+
+`POST /api/datasets/{dataset_id}/blueprints/{blueprint_id}/revisions` preserves `provider_used: "ollama"`, `model_used`, and original `offline_meta` atomically (rolling back child rows on any review or source-verification failure), and returns the child blueprint with a fresh `offline_review` and fingerprint covering custom rules. Preview, approval scoring, verified cleaning, replay, saved templates, history, and PDF/HTML/XLSX exports operate without a running Ollama daemon. Template applications remain local `provider_used: "template"` plans without `offline_provenance`.
+
+Offline safeguards enforced across endpoints:
+- Allowed column names and questionnaire answers are checked for sensitive patterns before any provider traffic (`422 sensitive_input`).
+- `source_binding` verifies the original file bytes, worksheet, reader settings (including CSV encoding), profile metadata, schema hash, warnings, and analytics snapshot on planning, preview, revisions, and approval (including fresh state before writes).
+- Stored offline runs verify `approval_hash`, pinned provenance/settings, parent-child lineage, and schema integrity on retrieval and all three report exports (`pdf`, `html`, `xlsx`), using verified saved identity instead of mutable blueprint labels.
+- Offline `/preview` and `/score` require explicit Boolean `enabled` switches on every rule; omitting `enabled` returns `422 invalid_request`.
+- Request body limits accommodate legal Rule Studio payloads (`128 KiB` for `/blueprint`; `32 MiB` for `/preview`, `/revisions`, and `/score`). Legacy no-mode `use_cloud` Boolean inputs (including `use_cloud=n`) remain accepted, while `mode=offline` accepts only omitted or `false`.
+- All four endpoints preserve typed OpenAPI `requestBody` schemas registered under `components.schemas` (with zero unresolved `#/$defs/` references) and query parameter schemas; `POST /api/datasets/{dataset_id}/score` documents optional header `X-DataQ-Offline-Review` (required for `provider_used: "ollama"` blueprints).
+
+Errors return `{"detail": "<fixed safe message>", "code": "<machine code>"}` with no raw prompt, model reply, request body, or exception trace echoed: `404` missing resource, `409` disabled feature / stale profile / stale source / stale review / invalid approval / missing or changed pin, `422` invalid request / `sensitive_input` / preflight (`structure_warning`, `invalid_profile`, `budget_exceeded`, `no_usable_weight` on score), `502` unusable/exhausted model output (`invalid_response`, `no_usable_weight`, `draft_exhausted`), `503` `unavailable` / `busy` / `unsafe_runtime` / `service_failure` / `storage_busy`, `504` `timeout`.
+
+### Synthetic PowerShell example
+
+```powershell
+$base = "http://127.0.0.1:8000/api"
+$source = (Resolve-Path -LiteralPath "frontend\src\inventory.csv").Path
+$profile = curl.exe --silent --show-error --fail --form "file=@$source" "$base/datasets/upload" | ConvertFrom-Json
+$root = "$base/datasets/$($profile.dataset_id)"
+$answers = @{
+    business_domain = "Supply Chain / Inventory"
+    business_purpose = "Audit inventory records."
+    primary_key_column = "sku"
+    date_column = $null
+    freshness = "historical"
+    critical_rules_notes = "Units in stock and reorder level must each be non-negative. Price must be positive. Stock can be below or above the reorder level."
+}
+$bp = Invoke-RestMethod -Uri "$root/blueprint?mode=offline&use_cloud=false&expected_profile_id=$($profile.profile_id)" -Method Post -ContentType "application/json" -Body ($answers | ConvertTo-Json)
+$approval = @{
+    blueprint_id = $bp.blueprint_id
+    weights = $bp.weights
+    rules = $bp.suggested_rules
+    questionnaire = $answers
+}
+# After inspecting $bp.offline_review (or calling .../blueprints/$($bp.blueprint_id)/preview after edits):
+$run = Invoke-RestMethod -Uri "$root/score" -Method Post -ContentType "application/json" -Headers @{ "X-DataQ-Offline-Review" = $bp.offline_review.review_fingerprint } -Body ($approval | ConvertTo-Json -Depth 12)
+Invoke-RestMethod -Uri "$root/runs/$($run.run_id)/report?format=html" -OutFile "inventory_report.html"
+```
+
+See [docs/v3_ollama_demo.md](v3_ollama_demo.md) for reproduction steps, failure recovery, recorded live observations, and open verification gaps.
