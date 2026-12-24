@@ -47,6 +47,9 @@ class ReportData:
         config, meta = r.approved_config, r.run_summary
         cleaned = config.cleaning if config else None
         template = config.evidence.template if config and config.evidence else None
+        offline = config.evidence.offline_provenance if config and config.evidence else None
+        provider_label = "ollama" if offline else r.provider_used
+        model_label = offline.model_name if offline else r.model_used
         rows["Summary"] = [
             ("Score / 100",r.overall_score),("Rating",r.health_status),
             ("Warnings"," · ".join(config.warnings) or "None" if config else None),
@@ -55,11 +58,23 @@ class ReportData:
             ("Reference UTC",config.reference_utc if config else None),
             ("Rows",meta.row_count if meta else None),("Columns",len(r.column_diagnostics)),
             ("Scoring version",config.scoring_version if config else None),("Analytics version",a.analytics_version if a else "Unavailable"),
-            ("Report version","1"),("Provider",r.provider_used),("Model",r.model_used),
+            ("Report version","1"),("Provider",provider_label),("Model",model_label),
             ("Template",f"{template.name} v{template.version}" if template else None),
             ("Dataset ID",r.dataset_id),("Blueprint ID",r.blueprint_id),("Run ID",r.run_id),
             ("Statistics","Finite float64 values. Linear percentiles, sample SD, adjusted skew and Fisher excess."),
             ("Candidates","Absolute sample Z > 3 or outside Q1 - 1.5 IQR to Q3 + 1.5 IQR. Rates use finite values. No grade effect.")]
+        if offline:
+            rows["Summary"].extend([
+                ("Planning mode", offline.mode),
+                ("Model digest", offline.model_digest),
+                ("Review fingerprint", offline.review_fingerprint),
+                ("Prompt version", offline.prompt_version),
+                ("Correction prompt version", offline.correction_prompt_version or "None"),
+                ("Catalogue version", offline.catalogue_version),
+                ("Evidence version", offline.evidence_version),
+                ("Offline status", offline.final_status),
+                ("Offline retries", offline.retry_count),
+            ])
         if cleaned:
             rows["Summary"].extend([("Original score",cleaned.original_score),("Source run ID",cleaned.source_run_id),
                 ("Rows retained",cleaned.remaining_rows),("Rows removed",cleaned.original_rows-cleaned.remaining_rows),
@@ -140,6 +155,15 @@ def chunks(row,size):
         yield [("" if i>=len(p) else f"[part {i+1}] {p[i]}" if i else p[i]) for p in pieces]
 
 
+_FORMULA_PREFIX_RE = re.compile(r"^[\t\r ]*[=+\-@]|^[\t\r]")
+
+
+def _safe_xlsx_value(value):
+    if isinstance(value, str) and _FORMULA_PREFIX_RE.match(value):
+        return "'" + value
+    return value
+
+
 def xlsx(data,out):
     book = Workbook(write_only=True)
     book.properties.creator = "DataQ"
@@ -148,7 +172,8 @@ def xlsx(data,out):
         def append(values,header=False):
             cells = []
             for value in values:
-                cell = WriteOnlyCell(sheet,value="N/A" if value is None else value)
+                raw = "N/A" if value is None else value
+                cell = WriteOnlyCell(sheet,value=_safe_xlsx_value(raw))
                 if isinstance(cell.value,str):
                     cell.data_type = "s"
                 cell.alignment = Alignment(wrap_text=True,vertical="top")

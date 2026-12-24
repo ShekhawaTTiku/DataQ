@@ -117,24 +117,27 @@ def reference(db, detail):
 
 
 def response(db, b, d):
+    rationale = json.loads(b.rationale_json)
     return BlueprintResponse(blueprint_id=b.id, dataset_id=b.dataset_id, provider_used=b.provider_used,
         model_used=b.model_used, fallback_triggered=b.fallback_triggered, fallback_reason=b.fallback_reason,
-        weights=json.loads(b.weights_json), suggested_rules=json.loads(b.rules_json), **json.loads(b.rationale_json),
+        weights=json.loads(b.weights_json), suggested_rules=json.loads(b.rules_json),
+        overall_strategy=rationale["overall_strategy"], dimension_rationales=rationale["dimension_rationales"],
         profile_id=d.profile_id, origins=json.loads(d.origins_json), template=reference(db,d),
         parent_blueprint_id=d.parent_blueprint_id)
 
 
-def persist(db, b, d):
+def persist(db, b, d, *, commit: bool = True):
     db.add(b)
     db.flush()
     db.add(d)
     db.flush()
     result = response(db,b,d)
-    db.commit()
+    if commit:
+        db.commit()
     return result
 
 
-def revise(db, dataset, parent_id, request):
+def revise(db, dataset, parent_id, request, *, commit: bool = True):
     parent = db.get(Blueprint,parent_id)
     if not parent or parent.dataset_id != dataset.id:
         raise HTTPException(404, "Blueprint not found.")
@@ -188,4 +191,4 @@ def revise(db, dataset, parent_id, request):
                          schema_hash=detail.schema_hash,revision_hash=digest,template_id=detail.template_id,
                          template_version=detail.template_version,
                          origins_json=json.dumps([origins[r.id] for _,r in entries(rules)]))
-    return persist(db,b,d)
+    return persist(db,b,d,commit=commit)
