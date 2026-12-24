@@ -33,20 +33,24 @@ Entry point: `backend.ollama_planner.plan_offline(df, profile, questionnaire, pr
   - Consistency: distinct column comparisons with `<`, `<=`, `>`, `>=`, `==`, `!=` and natural phrases (`on or after`, `on or before`, `at least`, `at most`, `strictly after/before`, `equal to`, `not equal to`).
   - Accuracy `range`: inclusive bounds (`1 to 5 inclusive`, `between -20 and 50`, `1 <= col <= 5`, `at least X and at most Y`, single inclusive bounds).
   - Accuracy `allowed_values`: explicit lists (`must be A, B or C`, `in [a, b, c]`, `restricted to ...`) preserving multi-word entries and trim/lowercase matching.
-- **Explicit exceptions & non-executable clauses**:
-  - Forbidden comparisons (`can be below or above`, `do not compare`), signed/negative permissions (`Signed entries may be legitimate`), no-upper/no-lower bound statements, no-allowed-list notes, and optional-blank notes (`may lack`, `may be blank`).
-  - Conditional clauses (`if ... then`, `when ...`, `unless ...`, `only when ...`) are **never** converted into unconditional executable rules.
-  - Negations/exclusions that cannot be mapped unambiguously (e.g. `must not be zero`), unsupported expressions (regex, arithmetic, cross-table, relative date windows), ambiguous column/format references (including `amount` against `amount_a`/`amount_b`), internal questionnaire contradictions, and unrecognized clauses in `critical_rules_notes` are surfaced explicitly even when other clauses succeed.
+- **Explicit exceptions, guards & non-executable clauses**:
+  - Forbidden comparisons (`can be below or above`, `do not compare`), signed/negative permissions (`Signed entries may be legitimate`, `cost may be negative`, guarded against negations and scoped to subjects), no-upper/no-lower bound statements, no-allowed-list notes, optional-blank notes (`may lack`, `may be blank`), explicit validation opt-outs (`Do not validate customer email.`), and explicit unit annotations (`cost is in USD.`).
+  - Conditional clauses — both leading (`if ... then`, `when ...`, `unless ...`, `for closed ...`) and trailing (`... if amt is positive`, `... when ...`, `... unless ...`, `... where ... is ...`, `... except for ...`) — are **never** converted into unconditional executable rules.
+  - Compound clauses (`amt must be positive and cost may be negative.`) split safely so each sub-clause keeps its own subject scope without dropping independent requirements; leading conditionals are never split.
+  - Allowed-value parsers guard against negative verbs and leaked conditional/comparison tokens.
+  - Negations/exclusions that cannot be mapped unambiguously (e.g. `must not be zero`), unsupported expressions (regex, arithmetic, cross-table, relative date windows), ambiguous column/format references (including `amount` against `amount_a`/`amount_b`), internal questionnaire contradictions (including inverse consistency operands, 2-way/3-way operator conflicts, sign-vs-bound conflicts, disjoint ranges, conflicting lists, negated validation), and unrecognized clauses in `critical_rules_notes` are surfaced explicitly even when other clauses succeed.
 - **Limits**: conservative regex/grammar extraction does not interpret arbitrary complex business prose, pronoun chains, multi-column arithmetic, or implicit units. Ambiguous references are never guessed.
 
 ## Verification, preview parity and weight handling
 
 - **Authorization & filtering**:
   - Only authorizes executable rules backed by reliable explicit requirements or applicable type evidence (`numeric`/`datetime`/`boolean` format checks and email-named email checks).
-  - Excludes speculative cross-column consistency comparisons, unrequested sign constraints (`positive`/`non_negative`), unrequested numeric bounds, unrequested allowed lists, and rules conflicting with explicit exceptions (`allow_negative`, `no_upper_bound`, `no_lower_bound`, `forbidden_comparison`, `optional_blank`).
+  - Explicit validation opt-outs (`no_validate_columns`, `no_validate_formats`) run before explicit or heuristic validity authorization (e.g., `"Do not validate customer email."` blocks email checks on `customer_email` without blocking unrelated email columns).
+  - Questionnaire conflict sets (`conflicting_req_ids`: disjoint ranges, sign-vs-bound such as `positive` vs `<= 0`, incompatible lists, 2-way/3-way contradictory comparisons including inverse operands, negated validation, sign/bound/forbidden-pair conflicts) are resolved **before** matching model candidates. Every conflicting alternative is excluded regardless of which subset the model supplies, receives zero coverage credit (`unresolved_contradiction`), and does not trigger retries for business decisions. When the model itself supplies mutually contradictory rules, `verify_blueprint.repair_codes` still records `contradictory_rules`, while `retryable_repair_codes` suppresses retry when conflicts originate solely from the questionnaire.
+  - Compares unit/currency compatibility from column headers and explicit unit annotations (`cost (USD)` vs `price (EUR)`, `weight_kg` vs `weight_lbs`, `amt_a` in USD vs `amt_b` in EUR). Conflicting units/currencies are excluded with `incompatible_units`, surface an error issue naming both exact operands without assuming conversion, and do not retry. Same-unit comparisons and chronology controls remain unaffected.
+  - Excludes speculative cross-column consistency comparisons, unrequested sign constraints (`positive`/`non_negative`), unrequested numeric bounds, unrequested allowed lists, and rules conflicting with explicit exceptions (`allow_negative`, `no_upper_bound`, `no_lower_bound`, `forbidden_comparison`, `optional_blank`, `no_validate`).
   - Distinguishes strict `positive` (`> 0`) from `non_negative` (`>= 0`); rejects incomplete allowed lists and reversed comparison directions; never credits prose rationales.
   - Collapses duplicate validity checks, equivalent reversed consistency comparisons (`a >= b` vs `b <= a`), and trim/lowercase-normalized equivalent lists.
-  - Detects disjoint numeric ranges, conflicting allowed lists, contradictory comparison operator pairs, and validity-sign vs range-max conflicts.
   - Keeps business rules ahead of type-evidence checks within the 12-rule cap and lists omitted rules.
   - Tracks `resolved_validity_checks` via `scoring.resolve_validity_checks` and surfaces every displaced automatic numeric/datetime check when any explicit validity rule is enabled.
 - **Full-sheet preview parity**:
@@ -61,17 +65,18 @@ Entry point: `backend.ollama_planner.plan_offline(df, profile, questionnaire, pr
   - Removes known unavailable shares from actual eligibility, keeping active all-blank date columns applicable (`timeliness_all_blank=True`, scoring 0) and marking historical/null dates N/A.
   - Normalizes positive usable remainder proportionally to `100.0` within `1e-6`, recording every adjusted dimension.
   - Never invents a weight distribution when zero usable weight remains (`is_usable=False`, `normalized_weights=None`).
-  - Flags missing active freshness priority (`timeliness == 0` when active date + freshness SLA is configured).
+  - Flags missing active freshness priority against both raw and final normalized timeliness (`0.00001 -> 0.0` is flagged without inventing priorities), while preserving historical/no-date and all-blank semantics.
 
 ## Failure behavior and bounded correction
 
 - **Zero model calls** before Wave 1C preflight: structural warnings, invalid profiles, forged packets, oversized packets (`budget_exceeded`), and non-`OllamaProvider` arguments fail closed with sanitized `OfflinePlanError(baseline_recommended=True)`.
 - **Zero retries** on transport/runtime/identity/envelope/internal failures: `unavailable`, `timeout`, `unsafe_runtime`, `model_unavailable`, `model_changed`, `busy`, non-draft `invalid_response`, and unexpected exceptions raise immediately with `retry_count=0` and `first_attempt` preserved.
-- **At most one targeted retry** on verified `draft_rejected`, unusable weights (`weights_zero_total` / `weights_on_unavailable`), `missing_freshness_priority`, clear omissions (`missing_validity_rule`, `missing_consistency_rule`, `missing_accuracy_range`, `missing_accuracy_list`, `missing_positive_strictness`), `wrong_comparison_direction`, `incomplete_allowed_values`, or `contradictory_rules`.
+- **At most one targeted retry** on verified `draft_rejected`, unusable weights (`weights_zero_total` / `weights_on_unavailable`), drafts stripped of all useful checks after invalid suggestions or complete omission (when no explicit, implicit, or built-in checks remain), `missing_freshness_priority` (raw or rounded to zero), clear omissions (`missing_validity_rule`, `missing_consistency_rule`, `missing_accuracy_range`, `missing_accuracy_list`, `missing_positive_strictness`), `wrong_comparison_direction`, `incomplete_allowed_values`, or model-only `contradictory_rules`.
   - Sends exact unchanged `prepared` user bytes (`messages[1]`) and `offline-1d-correction-v1` system prompt (`messages[0]`) containing only sorted deduplicated allowlisted error codes (max `12` codes, `MAX_CORRECTION_SYSTEM_BYTES = 3840`).
   - Never replays raw model answers or free-form error text.
-  - Re-verifies full model name and 64-hex digest before and after retry; any security/runtime/identity/transport error on Attempt 2 fails closed immediately.
-  - Retains a usable Attempt 1 safe draft with explicit gaps if Attempt 2 is rejected or worse; raises sanitized `OfflinePlanError("draft_exhausted", baseline_recommended=True)` preserving both attempts if neither attempt is usable.
+  - Re-verifies full model name and 64-hex digest before and after retry; on Attempt 2, **only** an identity-verified `invalid_response` with `reason="draft_rejected"` is treated as a recoverable bad draft. Every other provider, HTTP, envelope, remote-indicator, runtime, identity, or internal error fails closed immediately with sanitized diagnostics for both attempts.
+  - Preserves safe observed per-attempt `prompt_eval_count`, `eval_count` (non-negative plain `int` only), `done`, and allowlisted `done_reason` (including `"length"`) on verified accepted drafts and verified `draft_rejected` responses **after** post-chat `/api/tags` verification passes, even when both attempts fail. Absent or invalid metrics stay `None`; infrastructure, envelope, and identity failures never attribute counts to a model.
+  - Retains a genuinely usable Attempt 1 safe draft (explicit, implicit, or built-in checks with usable weights) with explicit gaps only if Attempt 2 is a verified `draft_rejected` or worse; raises sanitized `OfflinePlanError("draft_exhausted", baseline_recommended=True)` preserving both attempts if neither attempt is usable (weight availability alone never rescues an empty stripped proposal).
 - All errors clear `__cause__` and `__context__` (`from None`) and redact untrusted text from messages, `repr`, and logs.
 
 ## Prompt and schema byte sizes
@@ -84,20 +89,30 @@ Entry point: `backend.ollama_planner.plan_offline(df, profile, questionnaire, pr
 | Closed response schema | `format` field (unchanged) | 3,850 | — |
 | Synthetic budget smoke user payload | `offline-evidence-v1` (`12 × 8`, 4 details) | 1,517 | 1,544 |
 
-## Reproducible live dual-model budget smoke (24 December 2026)
+## Reproducible live dual-model budget smoke (24 December 2026, Round 2 rerun)
 
-Executed per [`docs/v3_ollama_1c.md`](v3_ollama_1c.md) via a single sequential `py -3.11 -B -c ...` session against `http://127.0.0.1:11434` (`OLLAMA_NO_CLOUD=1`, zero retries, no model installs) using `make_budget_smoke_fixture()`, `prepare_local_evidence` once, `discover_models()` matching both full `PINNED_MODELS` identities, and `OllamaProvider(model).generate_with_evidence(prepared)` once per model with in-memory observation of `_request_json` returning original responses untouched.
+Executed per [`docs/v3_ollama_1c.md`](v3_ollama_1c.md) via a single sequential `py -3.11 -B` session against `http://127.0.0.1:11434` (`OLLAMA_NO_CLOUD=1`, zero retries, no model installs) using `make_budget_smoke_fixture()`, `prepare_local_evidence` once, `discover_models()` matching both full `PINNED_MODELS` identities, and `OllamaProvider(model).generate_with_evidence(prepared)` once per model with in-memory observation of `_request_json` returning original responses untouched.
 
 | Model | Digest prefix | User bytes | `prompt_eval_count` | Cap | Headroom | `eval_count` | `done` / `done_reason` | Elapsed (s) | Outcome |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |
-| `qwen3.5:4b-q4_K_M` | `d8b0f5e9760c` | 1,517 | **1,188** | 2,568 | +1,380 | 558 | `true` / `stop` | 46.23 | `accepted` |
-| `qwen3:4b-instruct` | `0edcdef34593` | 1,517 | **1,171** | 2,568 | +1,397 | 1,299 | `true` / `stop` | 55.72 | `error` (`invalid_response`, `reason="draft_rejected"`) |
+| `qwen3.5:4b-q4_K_M` | `d8b0f5e9760c` | 1,517 | **1,188** | 2,568 | +1,380 | 558 | `true` / `stop` | 45.47 | `accepted` |
+| `qwen3:4b-instruct` | `0edcdef34593` | 1,517 | **1,171** | 2,568 | +1,397 | 1,299 | `true` / `stop` | 57.27 | `error` (`invalid_response`, `reason="draft_rejected"`) |
 
-Both pinned models satisfied `1400 <= user_bytes <= 1544` (`1,517`) and `0 < prompt_eval_count <= 2568` (`1,188` and `1,171`). The `qwen3:4b-instruct` draft rejection after `done_reason="stop"` (`eval_count=1299`, post-chat `/api/tags` check passed) is recorded separately from the prompt budget check with zero retries.
+Both pinned models satisfied `1400 <= user_bytes <= 1544` (`1,517`) and `0 < prompt_eval_count <= 2568` (`1,188` and `1,171`). The `qwen3:4b-instruct` draft rejection after `done_reason="stop"` (`eval_count=1299`) is recorded separately from the prompt budget check with zero retries. (Round 1 timings before Round 2 provider changes were 46.23s and 55.72s with identical token counts.)
+
+## Round 2 repairs
+
+1. `plan_offline` Attempt 2 error branch now fails closed on every error except an identity-verified `invalid_response` with `reason="draft_rejected"` (mismatched model, `remote_host`, HTTP 500, malformed envelope, internal, and identity errors never fall back to Attempt 1).
+2. `extract_requirements` and `verify_blueprint` now build full `conflicting_req_ids` conflict sets (disjoint ranges, sign vs bound, incompatible lists, 2-way/3-way comparisons incl. inverse operands, negated validation) before matching model candidates, exclude every conflicting subset without false credit or retry while preserving `contradictory_rules` evidence for model-emitted contradictions.
+3. Broadened trailing/leading conditional guards, explicit validation opt-out parsing/enforcement (`no_validate_columns` / `no_validate_formats`), negated-list/negated-allow-negative guards, and subject-scoped compound clause splitting via `_parse_single_clause` so independent clauses are retained and exceptions stay scoped to their subjects.
+4. Added conservative header and instruction unit/currency extraction (`extract_column_unit`, `detect_unit_conflict`) to block conflicting comparisons (e.g. `cost (USD)` vs `price (EUR)`, `weight_kg` vs `weight_lbs`, note-declared USD vs EUR) with `incompatible_units` issues keeping both exact operands and zero retries while preserving same-unit and chronology controls.
+5. `plan_offline` now rejects drafts stripped of all useful checks after invalid suggestions or complete omission (weight availability alone does not rescue empty proposals), while preserving genuinely applicable implicit/built-in plans and usable partial drafts.
+6. `OllamaProvider._generate_evidence_with_metrics` / `_generate_validated` publish caller-provided `metrics_out` only after post-chat `/api/tags` verification succeeds, preserving non-negative plain-int counts, `done`, and allowlisted `done_reason` (incl. `"length"`) on verified `draft_rejected` in both directions and when both attempts fail; absent/invalid metrics stay `None` and infra/envelope/identity failures stay unattributed.
+7. `_evaluate_weights` checks both raw and final normalized `timeliness <= 0.0` so tiny raw priorities rounding to `0.0` (e.g. `0.00001 -> 0.0`) flag `missing_freshness_priority` and trigger a retry without inventing priorities, while preserving proportional totals and historical/all-blank date semantics.
 
 ## Verification outcomes
 
-- `py -3.11 -B -m unittest discover -s backend -t . -p "test_ollama*.py" -v` — exit `0`, **75 passed, 0 failed, 0 skipped** (includes new `test_ollama_verification.py` and `test_ollama_planner.py` plus unchanged 1A–1C suites).
+- `py -3.11 -B -m unittest discover -s backend -t . -p "test_ollama*.py" -v` — exit `0`, **83 passed, 0 failed, 0 skipped** (includes Round 2 regressions in `test_ollama_verification.py` and `test_ollama_planner.py` plus unchanged 1A–1C suites).
 - `py -3.11 -B backend/verify_backend.py` — exit `0`, **5 PASS sections**.
 - `py -3.11 -B -m unittest backend.test_release backend.test_cleaning` — exit `0`, **32 passed, 0 failed, 0 skipped**.
 - `py -3.11 -B -m unittest discover -s backend -t . -p "test_v2_*.py" -v` — exit `0`, **23 passed, 0 failed, 0 skipped**.

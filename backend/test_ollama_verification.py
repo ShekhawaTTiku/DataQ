@@ -705,6 +705,372 @@ class TestOllamaVerification(unittest.TestCase):
         self.assertEqual(res.executable_total_count, 1)
         self.assertIn("missing_positive_strictness", res.repair_codes)
 
+    def test_conflict_sets_exclude_any_subset_and_keep_independent_checks(self) -> None:
+        df = pd.DataFrame(
+            {
+                "amt": ["1", "2", "3", "4"],
+                "cost": ["1", "2", "3", "4"],
+                "qty": ["5", "6", "7", "8"],
+                "tag": ["Open", "Closed", "Open", "Closed"],
+            },
+            dtype=object,
+        )
+        prof = profile_dataframe(df, "conf.csv", None)
+
+        # 1. Disjoint ranges: model supplies first range ONLY -> excluded, zero credit, no retry
+        q_rng = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit.",
+            critical_rules_notes="amt between 1 and 5. amt between 10 and 20. qty must be positive.",
+        )
+        bp_one_rng = _bp(
+            validity=[ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok")],
+            accuracy=[AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=1, max_val=5, description="first only")],
+        )
+        res_one_rng = verify_blueprint(df, prof, q_rng, bp_one_rng)
+        self.assertEqual(res_one_rng.suggested_rules.accuracy_rules, [])
+        self.assertEqual([r.column for r in res_one_rng.suggested_rules.validity_checks], ["qty"])
+        self.assertEqual(res_one_rng.executable_covered_count, 1)
+        self.assertEqual(res_one_rng.executable_total_count, 1)
+        self.assertEqual(res_one_rng.retryable_repair_codes, ())
+        self.assertNotIn("contradictory_rules", res_one_rng.repair_codes)
+        self.assertTrue(any(e.reason_code == "contradictory_constraint" for e in res_one_rng.excluded_rules))
+        self.assertEqual(sum(1 for c in res_one_rng.coverage if c.status == "unresolved_contradiction"), 2)
+
+        # Second range ONLY -> also excluded; independent qty check stays usable
+        bp_second_rng = _bp(
+            validity=[ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok")],
+            accuracy=[AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=10, max_val=20, description="second only")],
+        )
+        res_second_rng = verify_blueprint(df, prof, q_rng, bp_second_rng)
+        self.assertEqual(res_second_rng.suggested_rules.accuracy_rules, [])
+        self.assertEqual([r.column for r in res_second_rng.suggested_rules.validity_checks], ["qty"])
+        self.assertEqual(res_second_rng.retryable_repair_codes, ())
+
+        # Multiple alternatives (3 ranges) -> all 3 excluded, contradictory_rules recorded but not retryable
+        q_multi = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit.",
+            critical_rules_notes="amt between 1 and 5. amt between 10 and 20. amt between 30 and 40.",
+        )
+        bp_multi = _bp(
+            accuracy=[
+                AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=1, max_val=5, description="r1"),
+                AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=10, max_val=20, description="r2"),
+                AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, min_val=30, max_val=40, description="r3"),
+            ]
+        )
+        res_multi = verify_blueprint(df, prof, q_multi, bp_multi)
+        self.assertEqual(res_multi.suggested_rules.accuracy_rules, [])
+        self.assertIn("contradictory_rules", res_multi.repair_codes)
+        self.assertEqual(res_multi.retryable_repair_codes, ())
+
+        # 2. Contradictory comparisons including inverse operands -> one side alone excluded
+        q_cmp = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit.",
+            critical_rules_notes="amt >= cost. cost > amt. qty must be positive.",
+        )
+        bp_one_cmp = _bp(
+            validity=[ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok")],
+            consistency=[ConsistencyRuleLLM(left_col="amt", operator=ComparisonOperatorEnum.ge, right_col="cost", description="one side")],
+        )
+        res_one_cmp = verify_blueprint(df, prof, q_cmp, bp_one_cmp)
+        self.assertEqual(res_one_cmp.suggested_rules.consistency_rules, [])
+        self.assertEqual([r.column for r in res_one_cmp.suggested_rules.validity_checks], ["qty"])
+        self.assertEqual(res_one_cmp.retryable_repair_codes, ())
+        self.assertEqual(res_one_cmp.executable_covered_count, 1)
+        self.assertEqual(res_one_cmp.executable_total_count, 1)
+
+        # 3-way comparison contradiction: <=, >=, !=
+        q_cmp3 = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit.",
+            critical_rules_notes="amt <= cost. amt >= cost. amt != cost.",
+        )
+        res_cmp3 = verify_blueprint(
+            df,
+            prof,
+            q_cmp3,
+            _bp(consistency=[ConsistencyRuleLLM(left_col="amt", operator=ComparisonOperatorEnum.le, right_col="cost", description="one of three")]),
+        )
+        self.assertEqual(res_cmp3.suggested_rules.consistency_rules, [])
+        self.assertEqual(res_cmp3.retryable_repair_codes, ())
+        self.assertEqual(sum(1 for c in res_cmp3.coverage if c.status == "unresolved_contradiction"), 3)
+
+        # 3. Sign vs bound: "amt must be positive. amt <= 0." -> positive alone, bound alone, and both excluded
+        q_sign = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit.",
+            critical_rules_notes="amt must be positive. amt <= 0. qty must be positive.",
+        )
+        for label, val_rules, acc_rules in [
+            ("positive_only", [ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.positive, description="pos")], []),
+            ("bound_only", [], [AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, max_val=0.0, description="le0")]),
+            (
+                "both",
+                [ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.positive, description="pos")],
+                [AccuracyRuleLLM(column="amt", rule_type=AccuracyRuleTypeEnum.range, max_val=0.0, description="le0")],
+            ),
+        ]:
+            with self.subTest(case=label):
+                res_s = verify_blueprint(
+                    df,
+                    prof,
+                    q_sign,
+                    _bp(
+                        validity=[*val_rules, ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok")],
+                        accuracy=acc_rules,
+                    ),
+                )
+                self.assertEqual([r.column for r in res_s.suggested_rules.validity_checks], ["qty"])
+                self.assertEqual(res_s.suggested_rules.accuracy_rules, [])
+                self.assertEqual(res_s.retryable_repair_codes, ())
+                self.assertEqual(res_s.executable_covered_count, 1)
+                self.assertEqual(res_s.executable_total_count, 1)
+                if label == "both":
+                    self.assertIn("contradictory_rules", res_s.repair_codes)
+
+        # 4. Incompatible lists -> one list alone excluded; independent check kept
+        q_lst = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit.",
+            critical_rules_notes="tag must be Open or Closed. tag must be Active or Archived. qty must be positive.",
+        )
+        res_lst = verify_blueprint(
+            df,
+            prof,
+            q_lst,
+            _bp(
+                validity=[ValidityRuleLLM(column="qty", expected_format=ValidityFormatEnum.positive, description="ok")],
+                accuracy=[AccuracyRuleLLM(column="tag", rule_type=AccuracyRuleTypeEnum.allowed_values, allowed_values=["Open", "Closed"], description="one list")],
+            ),
+        )
+        self.assertEqual(res_lst.suggested_rules.accuracy_rules, [])
+        self.assertEqual([r.column for r in res_lst.suggested_rules.validity_checks], ["qty"])
+        self.assertEqual(res_lst.retryable_repair_codes, ())
+
+    def test_trailing_conditions_negated_validation_and_scoped_compound_clauses(self) -> None:
+        df = pd.DataFrame(
+            {
+                "status": ["Open", "Closed", "Open", "Closed"],
+                "amt": ["10", "20", "30", "40"],
+                "cost": ["-5", "0", "10", "20"],
+                "customer_email": ["a@b.com", "bad", "c@d.com", "e@f.com"],
+                "billing_email": ["x@y.com", "z@w.com", "p@q.com", "r@s.com"],
+            },
+            dtype=object,
+        )
+        prof = profile_dataframe(df, "guard.csv", None)
+
+        # Notes: trailing condition, negated validation, scoped compound clause
+        q_notes = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit records.",
+            critical_rules_notes=(
+                "status must be Open or Closed if amt is positive. "
+                "Do not validate customer email. "
+                "amt must be positive and cost may be negative."
+            ),
+        )
+        rep = extract_requirements(prof, q_notes)
+        self.assertTrue(any(r.kind == "conditional" for r in rep.requirements))
+        self.assertFalse(any(r.kind == "accuracy_list" for r in rep.requirements))
+        self.assertIn("customer_email", rep.no_validate_columns)
+        self.assertNotIn("billing_email", rep.no_validate_columns)
+        self.assertIn("cost", rep.allow_negative_columns)
+        self.assertNotIn("amt", rep.allow_negative_columns)
+        self.assertFalse(rep.allow_negative_global)
+        self.assertTrue(
+            any(r.kind == "validity" and r.column == "amt" and r.expected_format == ValidityFormatEnum.positive for r in rep.requirements)
+        )
+        self.assertEqual(rep.contradictions, ())
+
+        bp = _bp(
+            validity=[
+                ValidityRuleLLM(column="customer_email", expected_format=ValidityFormatEnum.email, description="opted out"),
+                ValidityRuleLLM(column="billing_email", expected_format=ValidityFormatEnum.email, description="allowed"),
+                ValidityRuleLLM(column="amt", expected_format=ValidityFormatEnum.positive, description="ok"),
+                ValidityRuleLLM(column="cost", expected_format=ValidityFormatEnum.positive, description="blocked"),
+            ],
+            accuracy=[
+                AccuracyRuleLLM(column="status", rule_type=AccuracyRuleTypeEnum.allowed_values, allowed_values=["Open", "Closed if amt is positive"], description="bad"),
+                AccuracyRuleLLM(column="status", rule_type=AccuracyRuleTypeEnum.allowed_values, allowed_values=["Open", "Closed"], description="unconditional bad"),
+            ],
+        )
+        res = verify_blueprint(df, prof, q_notes, bp)
+        self.assertEqual(
+            {(r.column, r.expected_format) for r in res.suggested_rules.validity_checks},
+            {("amt", ValidityFormatEnum.positive), ("billing_email", ValidityFormatEnum.email)},
+        )
+        self.assertEqual(res.suggested_rules.accuracy_rules, [])
+        self.assertTrue(any(e.reason_code == "contradicts_no_validate" for e in res.excluded_rules))
+        self.assertTrue(any(e.reason_code == "contradicts_allow_negative" for e in res.excluded_rules))
+        self.assertEqual(res.executable_covered_count, 1)
+        self.assertEqual(res.executable_total_count, 1)
+
+        # Purpose field carries the same guards
+        q_purpose = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose=(
+                "status must be Open or Closed if amt is positive. "
+                "Do not validate customer email. "
+                "amt must be positive and cost may be negative."
+            ),
+        )
+        res_p = verify_blueprint(df, prof, q_purpose, bp)
+        self.assertEqual(
+            {(r.column, r.expected_format) for r in res_p.suggested_rules.validity_checks},
+            {("amt", ValidityFormatEnum.positive), ("billing_email", ValidityFormatEnum.email)},
+        )
+        self.assertEqual(res_p.suggested_rules.accuracy_rules, [])
+
+        # Mixed requirements with renamed fields (positive control + trailing when/unless)
+        df_ren = pd.DataFrame(
+            {
+                "x_val": ["1", "2", "3", "4"],
+                "y_val": ["-1", "0", "2", "3"],
+                "contact_mail": ["a@b.com"] * 4,
+                "state_cd": ["Alpha", "Beta", "Alpha", "Beta"],
+            },
+            dtype=object,
+        )
+        prof_ren = profile_dataframe(df_ren, "ren.csv", None)
+        q_ren = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit renamed.",
+            critical_rules_notes=(
+                "x_val must be positive and y_val may be negative. "
+                "Do not validate contact_mail. "
+                "state_cd must be Alpha or Beta when x_val is positive."
+            ),
+        )
+        res_ren = verify_blueprint(
+            df_ren,
+            prof_ren,
+            q_ren,
+            _bp(
+                validity=[
+                    ValidityRuleLLM(column="x_val", expected_format=ValidityFormatEnum.positive, description="ok"),
+                    ValidityRuleLLM(column="y_val", expected_format=ValidityFormatEnum.non_negative, description="blocked"),
+                    ValidityRuleLLM(column="contact_mail", expected_format=ValidityFormatEnum.email, description="blocked"),
+                ],
+                accuracy=[
+                    AccuracyRuleLLM(column="state_cd", rule_type=AccuracyRuleTypeEnum.allowed_values, allowed_values=["Alpha", "Beta"], description="cond blocked"),
+                ],
+            ),
+        )
+        self.assertEqual([(r.column, r.expected_format) for r in res_ren.suggested_rules.validity_checks], [("x_val", ValidityFormatEnum.positive)])
+        self.assertEqual(res_ren.suggested_rules.accuracy_rules, [])
+
+    def test_unit_and_currency_compatibility_checks(self) -> None:
+        df = pd.DataFrame(
+            {
+                "cost (USD)": ["10", "20", "30"],
+                "price (EUR)": ["15", "25", "35"],
+                "list_price (USD)": ["12", "22", "32"],
+                "weight_kg": ["1", "2", "3"],
+                "weight_lbs": ["2", "4", "6"],
+                "amt_a": ["10", "20", "30"],
+                "amt_b": ["15", "25", "35"],
+                "order_date": ["2026-12-01", "2026-12-02", "2026-12-03"],
+                "ship_date": ["2026-12-02", "2026-12-03", "2026-12-04"],
+            },
+            dtype=object,
+        )
+        prof = profile_dataframe(df, "units.csv", None)
+        q = ContextQuestionnaire(
+            business_domain="Ops",
+            business_purpose="Audit units.",
+            critical_rules_notes=(
+                "cost (USD) >= price (EUR). "
+                "list_price (USD) >= cost (USD). "
+                "weight_kg <= weight_lbs. "
+                "amt_a is in USD. amt_b is in EUR. amt_a <= amt_b. "
+                "ship_date >= order_date."
+            ),
+        )
+        bp = _bp(
+            consistency=[
+                ConsistencyRuleLLM(left_col="cost (USD)", operator=ComparisonOperatorEnum.ge, right_col="price (EUR)", description="bad fx"),
+                ConsistencyRuleLLM(left_col="list_price (USD)", operator=ComparisonOperatorEnum.ge, right_col="cost (USD)", description="same usd"),
+                ConsistencyRuleLLM(left_col="weight_kg", operator=ComparisonOperatorEnum.le, right_col="weight_lbs", description="bad unit"),
+                ConsistencyRuleLLM(left_col="amt_a", operator=ComparisonOperatorEnum.le, right_col="amt_b", description="bad note fx"),
+                ConsistencyRuleLLM(left_col="ship_date", operator=ComparisonOperatorEnum.ge, right_col="order_date", description="chronology ok"),
+            ]
+        )
+        res = verify_blueprint(df, prof, q, bp)
+        kept_pairs = {(r.left_col, r.right_col) for r in res.suggested_rules.consistency_rules}
+        self.assertEqual(kept_pairs, {("list_price (USD)", "cost (USD)"), ("ship_date", "order_date")})
+        excl_units = [e for e in res.excluded_rules if e.reason_code == "incompatible_units"]
+        self.assertEqual(len(excl_units), 3)
+        unit_issues = [i for i in res.unresolved_issues if i.code == "incompatible_units"]
+        self.assertTrue(any("cost (USD)" in i.message and "price (EUR)" in i.message for i in unit_issues))
+        self.assertTrue(any("weight_kg" in i.message and "weight_lbs" in i.message for i in unit_issues))
+        self.assertTrue(any("amt_a" in i.message and "amt_b" in i.message for i in unit_issues))
+        self.assertEqual(res.retryable_repair_codes, ())
+        self.assertEqual(res.executable_covered_count, 2)
+        self.assertEqual(res.executable_total_count, 2)
+
+    def test_freshness_priority_lost_during_normalization_is_flagged(self) -> None:
+        df = pd.DataFrame(
+            {
+                "order_date": ["2026-12-01", "2026-12-02", "2026-12-03"],
+                "amount": ["10", "20", "30"],
+            },
+            dtype=object,
+        )
+        prof = profile_dataframe(df, "fresh.csv", None)
+        q = ContextQuestionnaire(
+            business_domain="Sales",
+            business_purpose="Audit freshness rounding.",
+            date_column="order_date",
+            freshness=FreshnessOptionEnum.thirty_days,
+        )
+        bp = _bp(
+            weights={
+                "completeness": 30.0,
+                "uniqueness": 30.0,
+                "validity": 39.99999,
+                "consistency": 0.0,
+                "accuracy": 0.0,
+                "timeliness": 0.00001,
+            }
+        )
+        res = verify_blueprint(df, prof, q, bp)
+        self.assertTrue(res.weight_report.is_usable)
+        assert res.weight_report.normalized_weights is not None
+        self.assertEqual(res.weight_report.normalized_weights.timeliness, 0.0)
+        self.assertLessEqual(abs(sum(res.weight_report.normalized_weights.model_dump().values()) - 100.0), WEIGHT_SUM_TOLERANCE)
+        self.assertTrue(res.weight_report.missing_freshness_priority)
+        self.assertIn("missing_freshness_priority", res.repair_codes)
+        self.assertIn("missing_freshness_priority", res.retryable_repair_codes)
+        self.assertTrue(any("rounded to 0.0" in i.message for i in res.unresolved_issues if i.code == "missing_freshness_priority"))
+
+        # Historical date control: 0.00001 -> 0.0 does NOT trigger missing_freshness_priority
+        q_hist = ContextQuestionnaire(
+            business_domain="Sales",
+            business_purpose="Historical.",
+            date_column="order_date",
+            freshness=FreshnessOptionEnum.historical,
+        )
+        res_hist = verify_blueprint(df, prof, q_hist, bp)
+        self.assertFalse(res_hist.weight_report.missing_freshness_priority)
+        self.assertNotIn("missing_freshness_priority", res_hist.repair_codes)
+
+        # Active all-blank date with rounding-to-zero timeliness retains timeliness applicability & flags priority loss
+        df_blank = pd.DataFrame({"order_date": ["", "", ""], "amount": ["1", "2", "3"]}, dtype=object)
+        q_blank = ContextQuestionnaire(
+            business_domain="Sales",
+            business_purpose="All blank date.",
+            date_column="order_date",
+            freshness=FreshnessOptionEnum.thirty_days,
+        )
+        res_blank = verify_blueprint(df_blank, profile_dataframe(df_blank, "blank.csv", None), q_blank, bp)
+        self.assertTrue(res_blank.availability.timeliness)
+        self.assertTrue(res_blank.availability.timeliness_all_blank)
+        self.assertTrue(res_blank.weight_report.missing_freshness_priority)
+
 
 if __name__ == "__main__":
     unittest.main()

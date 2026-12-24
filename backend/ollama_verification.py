@@ -26,6 +26,7 @@ from backend.ollama_preview import (
 from backend.ollama_requirements import (
     ExtractedRequirement,
     RequirementReport,
+    detect_unit_conflict,
     extract_requirements,
 )
 from backend.schemas import (
@@ -182,6 +183,7 @@ class VerificationResult:
     repair_codes: tuple[str, ...]
     executable_covered_count: int
     executable_total_count: int
+    retryable_repair_codes: tuple[str, ...] = ()
 
 
 def _pair_key(a: str, b: str) -> tuple[str, str]:
@@ -418,17 +420,27 @@ def _evaluate_weights(
         and questionnaire.date_column in col_names
         and questionnaire.freshness != FreshnessOptionEnum.historical
     )
-    missing_freshness_priority = active_freshness and raw_map["timeliness"] <= 0.0
+    raw_timeliness_missing = raw_map["timeliness"] <= 0.0
+    final_timeliness_missing = normalized_weights is not None and normalized_weights.timeliness <= 0.0
+    missing_freshness_priority = active_freshness and (raw_timeliness_missing or final_timeliness_missing)
     if missing_freshness_priority:
+        if raw_timeliness_missing:
+            fresh_msg = (
+                f"Active freshness SLA '{questionnaire.freshness.value}' is set on "
+                f"'{questionnaire.date_column}', but timeliness weight is 0."
+            )
+        else:
+            fresh_msg = (
+                f"Active freshness SLA '{questionnaire.freshness.value}' on "
+                f"'{questionnaire.date_column}' lost its priority: raw timeliness weight "
+                f"{raw_map['timeliness']} rounded to 0.0 during normalization."
+            )
         issues.append(
             UnresolvedIssue(
                 code="missing_freshness_priority",
                 severity="warning",
                 column=questionnaire.date_column,
-                message=(
-                    f"Active freshness SLA '{questionnaire.freshness.value}' is set on "
-                    f"'{questionnaire.date_column}', but timeliness weight is 0."
-                ),
+                message=fresh_msg,
             )
         )
         repair_codes.append("missing_freshness_priority")
@@ -500,6 +512,22 @@ def _compute_coverage_and_displacement(
             )
         )
 
+    # Warn if implicit automatic validity still checks a column explicitly opted out of validation
+    if implicit_active and req_report.no_validate_columns:
+        for auto_r in resolved_val:
+            if auto_r.column in req_report.no_validate_columns or auto_r.expected_format in req_report.no_validate_formats:
+                issues.append(
+                    UnresolvedIssue(
+                        code="no_validate_implicit_active",
+                        severity="warning",
+                        column=auto_r.column,
+                        message=(
+                            f"Automatic {auto_r.expected_format.value} check remains active for '{auto_r.column}' "
+                            "because no explicit validity rule set is enabled."
+                        ),
+                    )
+                )
+
     coverage: list[CoverageItem] = []
     exec_total = 0
     exec_covered = 0
@@ -528,7 +556,15 @@ def _compute_coverage_and_displacement(
                 coverage.append(CoverageItem(req.req_id, req.kind, "uncovered", None, "Timeliness not active."))
             continue
 
-        if req.kind in ("forbidden_comparison", "allow_negative", "no_upper_bound", "no_lower_bound", "no_allowed_list", "optional_blank"):
+        if req.kind in (
+            "forbidden_comparison",
+            "allow_negative",
+            "no_upper_bound",
+            "no_lower_bound",
+            "no_allowed_list",
+            "optional_blank",
+            "unit_annotation",
+        ):
             coverage.append(CoverageItem(req.req_id, req.kind, "unresolved_exception", None, req.summary))
             continue
 
@@ -558,18 +594,45 @@ def _compute_coverage_and_displacement(
             )
             continue
 
-        if req.kind == "contradiction":
+        if req.kind == "contradiction" or req.req_id in req_report.conflicting_req_ids:
             coverage.append(CoverageItem(req.req_id, req.kind, "unresolved_contradiction", None, req.summary))
             issues.append(
                 UnresolvedIssue(
-                    code=req.detail_code or "contradiction",
+                    code=req.detail_code or "contradictory_requirement",
                     severity="error",
                     req_id=req.req_id,
                     column=req.column,
-                    message=req.summary,
+                    message=f"Conflicting requirement excluded pending business decision: {req.summary}",
                 )
             )
             continue
+
+        if req.kind == "consistency" and req.left_col and req.right_col:
+            unit_conflict = detect_unit_conflict(req.left_col, req.right_col, req_report)
+            if unit_conflict is not None:
+                u_left, u_right = unit_conflict
+                coverage.append(
+                    CoverageItem(
+                        req.req_id,
+                        req.kind,
+                        "unresolved_unsupported",
+                        None,
+                        f"Incompatible units for '{req.left_col}' ({u_left}) vs '{req.right_col}' ({u_right}).",
+                    )
+                )
+                issues.append(
+                    UnresolvedIssue(
+                        code="incompatible_units",
+                        severity="error",
+                        req_id=req.req_id,
+                        column=req.left_col,
+                        message=(
+                            f"Cannot compare '{req.left_col}' ({u_left}) and '{req.right_col}' ({u_right}) "
+                            "without a verified common basis; no conversion assumed."
+                        ),
+                    )
+                )
+                continue
 
         # Executable requirements
         exec_total += 1
@@ -703,9 +766,14 @@ def verify_blueprint(
             )
         )
 
-    exec_reqs = [r for r in req_report.requirements if r.executable]
+    exec_reqs = [
+        r for r in req_report.requirements if r.executable and r.req_id not in req_report.conflicting_req_ids
+    ]
+    conflicted_reqs = [
+        r for r in req_report.requirements if r.executable and r.req_id in req_report.conflicting_req_ids
+    ]
 
-    # Pre-index explicit requirements
+    # Pre-index non-conflicted explicit requirements
     val_reqs_by_col: dict[str, list[ExtractedRequirement]] = {}
     con_reqs_by_pair: dict[tuple[str, str], list[ExtractedRequirement]] = {}
     range_reqs_by_col: dict[str, list[ExtractedRequirement]] = {}
@@ -720,6 +788,30 @@ def verify_blueprint(
         elif req.kind == "accuracy_list" and req.column:
             list_reqs_by_col.setdefault(req.column, []).append(req)
 
+    # Pre-index questionnaire conflict sets BEFORE matching model candidates
+    conflicted_val_by_col: dict[str, list[ExtractedRequirement]] = {}
+    conflicted_con_pairs: set[tuple[str, str]] = set()
+    conflicted_range_cols: set[str] = set()
+    conflicted_list_cols: set[str] = set()
+    conflicted_nonneg_cols: set[str] = set()
+    for req in conflicted_reqs:
+        if req.kind == "validity" and req.column:
+            conflicted_val_by_col.setdefault(req.column, []).append(req)
+            if req.expected_format == ValidityFormatEnum.non_negative:
+                conflicted_nonneg_cols.add(req.column)
+        elif req.kind == "consistency" and req.left_col and req.right_col:
+            conflicted_con_pairs.add(_pair_key(req.left_col, req.right_col))
+        elif req.kind == "accuracy_range" and req.column:
+            conflicted_range_cols.add(req.column)
+        elif req.kind == "accuracy_list" and req.column:
+            conflicted_list_cols.add(req.column)
+
+    # Track model-proposed rules rejected specifically because they hit a questionnaire conflict set
+    # so pairwise model contradictions still surface `contradictory_rules` without retrying business conflicts.
+    req_conflicted_rules: list[tuple[Literal["validity_checks", "consistency_rules", "accuracy_rules"], ValidityRule | ConsistencyRule | AccuracyRule]] = []
+    seen_conflict_sigs: set[tuple[Any, ...]] = set()
+    has_model_only_contradiction = False
+
     # Track candidates: (priority_tier, group, sig, rule_model_with_id)
     # priority_tier: 0 = explicitly requested business/validity rule, 1 = type-evidence validity rule
     seen_sigs: set[tuple[Any, ...]] = set()
@@ -732,8 +824,20 @@ def verify_blueprint(
             excluded.append(ExcludedRule("validity_checks", "unknown_column", f"Column '{item.column}' not in profile.", label))
             continue
         sig = _canonical_sig("validity_checks", item)
-        if sig in seen_sigs:
+        if sig in seen_sigs or sig in seen_conflict_sigs:
             corrections.append(CorrectionRecord("deduplicated", "duplicate_rules", f"Collapsed duplicate rule {label}."))
+            continue
+        # Check explicit opt-out ("Do not validate ...") BEFORE any heuristic or rule authorization
+        if item.column in req_report.no_validate_columns or item.expected_format in req_report.no_validate_formats:
+            excluded.append(
+                ExcludedRule(
+                    "validity_checks",
+                    "contradicts_no_validate",
+                    f"Excluded {label}: validation explicitly opted out by questionnaire.",
+                    label,
+                )
+            )
+            corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to explicit validation opt-out."))
             continue
         # Check explicit exceptions
         if item.expected_format in (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative):
@@ -767,6 +871,31 @@ def verify_blueprint(
                     "incompatible_type",
                     f"Excluded {label}: incompatible with inferred type '{col_types[item.column]}'.",
                     label,
+                )
+            )
+            continue
+
+        # Check questionnaire conflict set BEFORE matching surviving requirements
+        if any(r.expected_format == item.expected_format for r in conflicted_val_by_col.get(item.column, [])):
+            seen_conflict_sigs.add(sig)
+            excluded.append(
+                ExcludedRule(
+                    "validity_checks",
+                    "contradictory_constraint",
+                    f"Excluded {label}: belongs to a conflicting requirement set.",
+                    label,
+                )
+            )
+            req_conflicted_rules.append(
+                (
+                    "validity_checks",
+                    ValidityRule(
+                        id=_stable_rule_id("validity_checks", sig),
+                        enabled=True,
+                        column=item.column,
+                        expected_format=item.expected_format,
+                        description=item.description,
+                    ),
                 )
             )
             continue
@@ -854,7 +983,7 @@ def verify_blueprint(
             excluded.append(ExcludedRule("consistency_rules", "self_comparison", f"Self-comparison {label} rejected.", label))
             continue
         sig = _canonical_sig("consistency_rules", item)
-        if sig in seen_sigs:
+        if sig in seen_sigs or sig in seen_conflict_sigs:
             corrections.append(CorrectionRecord("deduplicated", "duplicate_rules", f"Collapsed equivalent consistency rule {label}."))
             continue
 
@@ -878,6 +1007,56 @@ def verify_blueprint(
                     "incompatible_types",
                     f"Excluded {label}: incompatible types '{col_types[item.left_col]}' vs '{col_types[item.right_col]}'.",
                     label,
+                )
+            )
+            continue
+
+        unit_conflict = detect_unit_conflict(item.left_col, item.right_col, req_report)
+        if unit_conflict is not None:
+            u_left, u_right = unit_conflict
+            excluded.append(
+                ExcludedRule(
+                    "consistency_rules",
+                    "incompatible_units",
+                    f"Excluded {label}: conflicting units '{u_left}' vs '{u_right}' without a verified common basis.",
+                    label,
+                )
+            )
+            issues.append(
+                UnresolvedIssue(
+                    code="incompatible_units",
+                    severity="error",
+                    column=item.left_col,
+                    message=(
+                        f"Cannot compare '{item.left_col}' ({u_left}) and '{item.right_col}' ({u_right}) "
+                        "without a verified common basis; no conversion assumed."
+                    ),
+                )
+            )
+            continue
+
+        # Exclude every alternative on a conflicted consistency pair
+        if pair in conflicted_con_pairs:
+            seen_conflict_sigs.add(sig)
+            excluded.append(
+                ExcludedRule(
+                    "consistency_rules",
+                    "contradictory_constraint",
+                    f"Excluded {label}: belongs to a conflicting comparison requirement set.",
+                    label,
+                )
+            )
+            req_conflicted_rules.append(
+                (
+                    "consistency_rules",
+                    ConsistencyRule(
+                        id=_stable_rule_id("consistency_rules", sig),
+                        enabled=True,
+                        left_col=item.left_col,
+                        operator=item.operator,
+                        right_col=item.right_col,
+                        description=item.description,
+                    ),
                 )
             )
             continue
@@ -953,7 +1132,7 @@ def verify_blueprint(
             excluded.append(ExcludedRule("accuracy_rules", "unknown_column", f"Unknown column in {label}.", label))
             continue
         sig = _canonical_sig("accuracy_rules", item)
-        if sig in seen_sigs:
+        if sig in seen_sigs or sig in seen_conflict_sigs:
             corrections.append(CorrectionRecord("deduplicated", "duplicate_rules", f"Collapsed equivalent accuracy rule {label}."))
             continue
 
@@ -992,6 +1171,40 @@ def verify_blueprint(
                     )
                 )
                 corrections.append(CorrectionRecord("excluded", "exception_conflict_removed", f"Excluded {label} due to no-lower-bound exception."))
+                continue
+
+            # Exclude every alternative on a column with conflicting numeric range/sign requirements
+            is_conflicted_nonneg_range = (
+                item.column in conflicted_nonneg_cols
+                and item.min_val is not None
+                and item.max_val is None
+                and float(item.min_val) == 0.0
+            )
+            if item.column in conflicted_range_cols or is_conflicted_nonneg_range:
+                seen_conflict_sigs.add(sig)
+                excluded.append(
+                    ExcludedRule(
+                        "accuracy_rules",
+                        "contradictory_constraint",
+                        f"Excluded {label}: belongs to a conflicting numeric constraint set.",
+                        label,
+                    )
+                )
+                req_conflicted_rules.append(
+                    (
+                        "accuracy_rules",
+                        AccuracyRule(
+                            id=_stable_rule_id("accuracy_rules", sig),
+                            enabled=True,
+                            column=item.column,
+                            rule_type=item.rule_type,
+                            min_val=item.min_val,
+                            max_val=item.max_val,
+                            allowed_values=None,
+                            description=item.description,
+                        ),
+                    )
+                )
                 continue
 
             # Authorize exact matching range requirement OR min_val==0,max_val==None for non_negative
@@ -1038,6 +1251,32 @@ def verify_blueprint(
                 )
             )
         else:
+            if item.column in conflicted_list_cols:
+                seen_conflict_sigs.add(sig)
+                excluded.append(
+                    ExcludedRule(
+                        "accuracy_rules",
+                        "contradictory_constraint",
+                        f"Excluded {label}: belongs to a conflicting allowed-values requirement set.",
+                        label,
+                    )
+                )
+                req_conflicted_rules.append(
+                    (
+                        "accuracy_rules",
+                        AccuracyRule(
+                            id=_stable_rule_id("accuracy_rules", sig),
+                            enabled=True,
+                            column=item.column,
+                            rule_type=item.rule_type,
+                            min_val=None,
+                            max_val=None,
+                            allowed_values=[v.strip() for v in (item.allowed_values or [])],
+                            description=item.description,
+                        ),
+                    )
+                )
+                continue
             col_lists = list_reqs_by_col.get(item.column, [])
             if not col_lists:
                 excluded.append(
@@ -1082,61 +1321,67 @@ def verify_blueprint(
                 repair_codes.append("incomplete_allowed_values")
 
     # 4. Detect contradictions / disjoint constraints among surviving candidates
-    drop_indices: set[int] = set()
-    for i, (_, grp1, _, r1) in enumerate(candidates):
-        if i in drop_indices:
-            continue
-        for j in range(i + 1, len(candidates)):
-            if j in drop_indices:
-                continue
-            _, grp2, _, r2 = candidates[j]
-            # Disjoint numeric ranges
-            if grp1 == "accuracy_rules" and grp2 == "accuracy_rules":
-                assert isinstance(r1, AccuracyRule) and isinstance(r2, AccuracyRule)
-                if r1.column == r2.column:
-                    if r1.rule_type == AccuracyRuleTypeEnum.range and r2.rule_type == AccuracyRuleTypeEnum.range:
-                        if _ranges_disjoint(r1.min_val, r1.max_val, r2.min_val, r2.max_val):
-                            drop_indices.add(i)
-                            drop_indices.add(j)
-                            issues.append(UnresolvedIssue("disjoint_range", "error", f"Disjoint ranges on '{r1.column}'.", column=r1.column))
-                            repair_codes.append("contradictory_rules")
-                    elif r1.rule_type == AccuracyRuleTypeEnum.allowed_values and r2.rule_type == AccuracyRuleTypeEnum.allowed_values:
-                        s1 = {v.strip().lower() for v in (r1.allowed_values or [])}
-                        s2 = {v.strip().lower() for v in (r2.allowed_values or [])}
-                        if s1 != s2:
-                            drop_indices.add(i)
-                            drop_indices.add(j)
-                            issues.append(UnresolvedIssue("disjoint_allowed_values", "error", f"Conflicting allowed lists on '{r1.column}'.", column=r1.column))
-                            repair_codes.append("contradictory_rules")
-            # Contradictory consistency comparisons on same canonical pair
-            if grp1 == "consistency_rules" and grp2 == "consistency_rules":
-                assert isinstance(r1, ConsistencyRule) and isinstance(r2, ConsistencyRule)
-                c1 = _canonical_consistency(r1.left_col, r1.operator, r1.right_col)
-                c2 = _canonical_consistency(r2.left_col, r2.operator, r2.right_col)
-                if c1[0] == c2[0] and c1[2] == c2[2]:
-                    op1 = ComparisonOperatorEnum(c1[1])
-                    op2 = ComparisonOperatorEnum(c2[1])
-                    if (op1, op2) in _CONTRADICTORY_OP_PAIRS or (op2, op1) in _CONTRADICTORY_OP_PAIRS:
-                        drop_indices.add(i)
-                        drop_indices.add(j)
-                        issues.append(UnresolvedIssue("contradictory_comparison", "error", f"Contradictory comparisons on '{c1[0]}' and '{c1[2]}'.", column=c1[0]))
-                        repair_codes.append("contradictory_rules")
-            # Validity sign vs accuracy range conflict
-            if {grp1, grp2} == {"validity_checks", "accuracy_rules"}:
-                vr = r1 if grp1 == "validity_checks" else r2
-                ar = r2 if grp1 == "validity_checks" else r1
-                assert isinstance(vr, ValidityRule) and isinstance(ar, AccuracyRule)
-                if vr.column == ar.column and ar.rule_type == AccuracyRuleTypeEnum.range and ar.max_val is not None:
-                    if vr.expected_format == ValidityFormatEnum.positive and ar.max_val <= 0:
-                        drop_indices.add(i)
-                        drop_indices.add(j)
-                        issues.append(UnresolvedIssue("contradictory_sign_range", "error", f"Positive check conflicts with range max {ar.max_val} on '{vr.column}'.", column=vr.column))
-                        repair_codes.append("contradictory_rules")
-                    elif vr.expected_format == ValidityFormatEnum.non_negative and ar.max_val < 0:
-                        drop_indices.add(i)
-                        drop_indices.add(j)
-                        issues.append(UnresolvedIssue("contradictory_sign_range", "error", f"Non-negative check conflicts with range max {ar.max_val} on '{vr.column}'.", column=vr.column))
-                        repair_codes.append("contradictory_rules")
+    # and also record model-emitted contradictions from questionnaire conflict sets
+    # (preserving `contradictory_rules` evidence without triggering retries for business conflicts).
+    def _find_pairwise_conflicts(
+        items: list[tuple[str, ValidityRule | ConsistencyRule | AccuracyRule]],
+    ) -> tuple[set[int], list[UnresolvedIssue]]:
+        hits: set[int] = set()
+        found_issues: list[UnresolvedIssue] = []
+        for i, (grp1, r1) in enumerate(items):
+            for j in range(i + 1, len(items)):
+                grp2, r2 = items[j]
+                if grp1 == "accuracy_rules" and grp2 == "accuracy_rules":
+                    assert isinstance(r1, AccuracyRule) and isinstance(r2, AccuracyRule)
+                    if r1.column == r2.column:
+                        if r1.rule_type == AccuracyRuleTypeEnum.range and r2.rule_type == AccuracyRuleTypeEnum.range:
+                            if _ranges_disjoint(r1.min_val, r1.max_val, r2.min_val, r2.max_val):
+                                hits.add(i)
+                                hits.add(j)
+                                found_issues.append(UnresolvedIssue("disjoint_range", "error", f"Disjoint ranges on '{r1.column}'.", column=r1.column))
+                        elif r1.rule_type == AccuracyRuleTypeEnum.allowed_values and r2.rule_type == AccuracyRuleTypeEnum.allowed_values:
+                            s1 = {v.strip().lower() for v in (r1.allowed_values or [])}
+                            s2 = {v.strip().lower() for v in (r2.allowed_values or [])}
+                            if s1 != s2:
+                                hits.add(i)
+                                hits.add(j)
+                                found_issues.append(UnresolvedIssue("disjoint_allowed_values", "error", f"Conflicting allowed lists on '{r1.column}'.", column=r1.column))
+                if grp1 == "consistency_rules" and grp2 == "consistency_rules":
+                    assert isinstance(r1, ConsistencyRule) and isinstance(r2, ConsistencyRule)
+                    c1 = _canonical_consistency(r1.left_col, r1.operator, r1.right_col)
+                    c2 = _canonical_consistency(r2.left_col, r2.operator, r2.right_col)
+                    if c1[0] == c2[0] and c1[2] == c2[2]:
+                        op1 = ComparisonOperatorEnum(c1[1])
+                        op2 = ComparisonOperatorEnum(c2[1])
+                        if (op1, op2) in _CONTRADICTORY_OP_PAIRS or (op2, op1) in _CONTRADICTORY_OP_PAIRS:
+                            hits.add(i)
+                            hits.add(j)
+                            found_issues.append(UnresolvedIssue("contradictory_comparison", "error", f"Contradictory comparisons on '{c1[0]}' and '{c1[2]}'.", column=c1[0]))
+                if {grp1, grp2} == {"validity_checks", "accuracy_rules"}:
+                    vr = r1 if grp1 == "validity_checks" else r2
+                    ar = r2 if grp1 == "validity_checks" else r1
+                    assert isinstance(vr, ValidityRule) and isinstance(ar, AccuracyRule)
+                    if vr.column == ar.column and ar.rule_type == AccuracyRuleTypeEnum.range and ar.max_val is not None:
+                        if vr.expected_format == ValidityFormatEnum.positive and ar.max_val <= 0:
+                            hits.add(i)
+                            hits.add(j)
+                            found_issues.append(UnresolvedIssue("contradictory_sign_range", "error", f"Positive check conflicts with range max {ar.max_val} on '{vr.column}'.", column=vr.column))
+                        elif vr.expected_format == ValidityFormatEnum.non_negative and ar.max_val < 0:
+                            hits.add(i)
+                            hits.add(j)
+                            found_issues.append(UnresolvedIssue("contradictory_sign_range", "error", f"Non-negative check conflicts with range max {ar.max_val} on '{vr.column}'.", column=vr.column))
+        return hits, found_issues
+
+    drop_indices, surv_issues = _find_pairwise_conflicts([(grp, r) for _, grp, _, r in candidates])
+    if drop_indices:
+        has_model_only_contradiction = True
+        issues.extend(surv_issues)
+        repair_codes.append("contradictory_rules")
+
+    req_conf_hits, req_conf_issues = _find_pairwise_conflicts(list(req_conflicted_rules))
+    if req_conf_hits:
+        issues.extend(req_conf_issues)
+        repair_codes.append("contradictory_rules")
 
     surviving = [
         cand for idx, cand in enumerate(candidates) if idx not in drop_indices
@@ -1203,8 +1448,21 @@ def verify_blueprint(
     )
 
     all_corrections = tuple([*corrections, *reverified.corrections])
-    all_issues = tuple([*issues, *reverified.unresolved_issues])
+    # Deduplicate identical (code, column, message) issues while preserving order
+    seen_issue_keys: set[tuple[str, str | None, str]] = set()
+    deduped_issues: list[UnresolvedIssue] = []
+    for iss in (*issues, *reverified.unresolved_issues):
+        key = (iss.code, iss.column, iss.message)
+        if key not in seen_issue_keys:
+            seen_issue_keys.add(key)
+            deduped_issues.append(iss)
+    all_issues = tuple(deduped_issues)
     all_repair_codes = tuple(dict.fromkeys([*repair_codes, *reverified.repair_codes]))
+    retryable_codes = tuple(
+        c
+        for c in all_repair_codes
+        if not (c == "contradictory_rules" and not has_model_only_contradiction)
+    )
 
     return VerificationResult(
         suggested_rules=reverified.suggested_rules,
@@ -1222,6 +1480,7 @@ def verify_blueprint(
         repair_codes=all_repair_codes,
         executable_covered_count=reverified.executable_covered_count,
         executable_total_count=reverified.executable_total_count,
+        retryable_repair_codes=retryable_codes,
     )
 
 
@@ -1296,4 +1555,5 @@ def reverify_draft(
         repair_codes=all_repair_codes,
         executable_covered_count=exec_covered,
         executable_total_count=exec_total,
+        retryable_repair_codes=all_repair_codes,
     )

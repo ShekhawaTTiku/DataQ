@@ -335,10 +335,16 @@ class TestOllamaPlanner(unittest.TestCase):
                 # No raw answer replay or sentinel leakage in correction prompt
                 self.assertNotIn(SENTINEL_SECRET, chats[1]["messages"][0]["content"])
                 self.assertIn(PROMPT_VERSION_1D_CORRECTION, chats[1]["messages"][0]["content"])
-                # First failure preserved alongside accepted final status
+                # First failure preserved alongside accepted final status AND observed metrics
                 self.assertEqual(draft.attempts.retry_count, 1)
                 self.assertEqual(draft.attempts.first_attempt.status, "draft_rejected")
                 self.assertEqual(draft.attempts.first_attempt.error_reason, "draft_rejected")
+                self.assertEqual(draft.attempts.first_attempt.prompt_eval_count, 1110)
+                self.assertEqual(draft.attempts.first_attempt.eval_count, 200)
+                self.assertIs(draft.attempts.first_attempt.done, True)
+                self.assertEqual(draft.attempts.first_attempt.done_reason, done_reason)
+                self.assertEqual(draft.attempts.second_attempt.prompt_eval_count, 1250)  # type: ignore[union-attr]
+                self.assertEqual(draft.attempts.second_attempt.eval_count, 450)  # type: ignore[union-attr]
                 self.assertEqual(draft.attempts.used_attempt, 2)
                 self.assertEqual(draft.attempts.final_status, "accepted_after_retry")
                 self.assertEqual(draft.attempts.correction_codes_sent, ("draft_rejected",))
@@ -446,6 +452,340 @@ class TestOllamaPlanner(unittest.TestCase):
         self.assertTrue(ctx.exception.baseline_recommended)
         self.assertIsNotNone(ctx.exception.first_attempt)
         self.assertIsNotNone(ctx.exception.second_attempt)
+
+    def test_second_attempt_non_draft_errors_fail_closed_with_no_third_call(self) -> None:
+        df, prof, q = _sales_fixture()
+        bp_partial = _good_sales_bp_dict(timeliness=15.0, include_status=False)
+        cases: list[tuple[str, Callable[[dict[str, Any]], httpx.Response], str]] = [
+            (
+                "mismatched_model",
+                lambda _b: _chat_ok("other-model:latest", json.dumps(_good_sales_bp_dict()), pec=1300, ec=400),
+                "invalid_response",
+            ),
+            (
+                "remote_host",
+                lambda _b: httpx.Response(
+                    200,
+                    json={
+                        "model": QWEN35_NAME,
+                        "remote_host": f"https://remote.example/{SENTINEL_SECRET}",
+                        "message": {"role": "assistant", "content": json.dumps(_good_sales_bp_dict())},
+                        "done": True,
+                        "done_reason": "stop",
+                        "prompt_eval_count": 1300,
+                        "eval_count": 400,
+                    },
+                ),
+                "invalid_response",
+            ),
+            (
+                "http_500",
+                lambda _b: httpx.Response(500, json={"error": f"boom {SENTINEL_SECRET}"}),
+                "invalid_response",
+            ),
+        ]
+        for label, bad_step, expected_code in cases:
+            with self.subTest(case=label):
+                chats: list[dict[str, Any]] = []
+                transport = _scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_partial), pec=1111, ec=333),
+                        bad_step,
+                    ],
+                    captured_chats=chats,
+                )
+                with self.assertRaises(OfflinePlanError) as ctx:
+                    plan_offline(df, prof, q, OllamaProvider(self.model, transport=transport))
+                self.assertEqual(len(chats), 2)
+                self.assertEqual(ctx.exception.code, expected_code)
+                self.assertTrue(ctx.exception.baseline_recommended)
+                self.assertEqual(ctx.exception.retry_count, 1)
+                self.assertIsNotNone(ctx.exception.first_attempt)
+                self.assertEqual(ctx.exception.first_attempt.prompt_eval_count, 1111)  # type: ignore[union-attr]
+                self.assertEqual(ctx.exception.first_attempt.eval_count, 333)  # type: ignore[union-attr]
+                self.assertIsNotNone(ctx.exception.second_attempt)
+                self.assertEqual(ctx.exception.second_attempt.status, "error")  # type: ignore[union-attr]
+                # Unverified/error responses must NOT attribute counts to the model
+                self.assertIsNone(ctx.exception.second_attempt.prompt_eval_count)  # type: ignore[union-attr]
+                self.assertIsNone(ctx.exception.second_attempt.eval_count)  # type: ignore[union-attr]
+                self.assertIsNone(ctx.exception.second_attempt.done)  # type: ignore[union-attr]
+                self.assertIsNone(ctx.exception.second_attempt.done_reason)  # type: ignore[union-attr]
+                self.assertNotIn(SENTINEL_SECRET, str(ctx.exception) + repr(ctx.exception))
+
+    def test_empty_stripped_draft_rejected_while_implicit_builtin_and_partial_preserved(self) -> None:
+        # 1. One-column customer_email with unauthorized positive on both replies -> draft_exhausted
+        df_email = pd.DataFrame({"customer_email": ["a@b.com", "c@d.com", "e@f.com"]}, dtype=object)
+        prof_email = profile_dataframe(df_email, "email_only.csv", None)
+        q_email = ContextQuestionnaire(
+            business_domain="CRM",
+            business_purpose="Check emails.",
+            critical_rules_notes="Validate customer email.",
+        )
+        bp_pos_only = {
+            "weights": {"completeness": 40, "uniqueness": 30, "validity": 30, "consistency": 0, "accuracy": 0, "timeliness": 0},
+            "overall_strategy": "Try positive.",
+            "dimension_rationales": {k: "Check." for k in ("completeness", "uniqueness", "validity", "consistency", "accuracy", "timeliness")},
+            "suggested_rules": {
+                "validity_checks": [{"column": "customer_email", "expected_format": "positive", "description": "wrong"}],
+                "consistency_rules": [],
+                "accuracy_rules": [],
+            },
+        }
+        bp_empty_rules = {
+            **bp_pos_only,
+            "suggested_rules": {"validity_checks": [], "consistency_rules": [], "accuracy_rules": []},
+        }
+        for label, reply_bp in [("stripped_positive", bp_pos_only), ("complete_omission", bp_empty_rules)]:
+            with self.subTest(case=label):
+                chats: list[dict[str, Any]] = []
+                transport = _scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b, rb=reply_bp: _chat_ok(QWEN35_NAME, json.dumps(rb), pec=900, ec=120),
+                        lambda _b, rb=reply_bp: _chat_ok(QWEN35_NAME, json.dumps(rb), pec=920, ec=130),
+                    ],
+                    captured_chats=chats,
+                )
+                with self.assertRaises(OfflinePlanError) as ctx:
+                    plan_offline(df_email, prof_email, q_email, OllamaProvider(self.model, transport=transport))
+                self.assertEqual(len(chats), 2)
+                self.assertEqual(ctx.exception.code, "draft_exhausted")
+                self.assertTrue(ctx.exception.baseline_recommended)
+                self.assertEqual(ctx.exception.retry_count, 1)
+                self.assertIsNotNone(ctx.exception.first_attempt)
+                self.assertIsNotNone(ctx.exception.second_attempt)
+                self.assertFalse(ctx.exception.first_attempt.usable_after_verification)  # type: ignore[union-attr]
+                self.assertFalse(ctx.exception.second_attempt.usable_after_verification)  # type: ignore[union-attr]
+
+        # 2. Genuinely applicable implicit numeric check remains usable as partial draft
+        df_imp = pd.DataFrame({"customer_email": ["a@b.com", "c@d.com"], "amount": ["10", "20"]}, dtype=object)
+        prof_imp = profile_dataframe(df_imp, "imp.csv", None)
+        q_imp = ContextQuestionnaire(business_domain="CRM", business_purpose="Check.", critical_rules_notes="Validate customer email.")
+        draft_imp = plan_offline(
+            df_imp,
+            prof_imp,
+            q_imp,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_pos_only)),
+                        lambda _b: _chat_ok(QWEN35_NAME, "not json"),
+                    ],
+                ),
+            ),
+        )
+        self.assertTrue(draft_imp.implicit_validity_active)
+        self.assertEqual(draft_imp.attempts.final_status, "accepted_with_gaps")
+
+        # 3. Genuinely applicable built-in primary key plan remains usable
+        q_pk = ContextQuestionnaire(
+            business_domain="CRM",
+            business_purpose="Key check.",
+            primary_key_column="customer_email",
+            critical_rules_notes="Validate customer email.",
+        )
+        draft_pk = plan_offline(
+            df_email,
+            prof_email,
+            q_pk,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_pos_only)),
+                        lambda _b: _chat_ok(QWEN35_NAME, "not json"),
+                    ],
+                ),
+            ),
+        )
+        self.assertTrue(any(c.status == "covered_builtin" for c in draft_pk.coverage))
+        self.assertEqual(draft_pk.attempts.final_status, "accepted_with_gaps")
+
+    def test_verified_draft_rejection_metrics_both_directions_absent_and_post_chat_identity(self) -> None:
+        df, prof, q = _sales_fixture()
+        bp_partial = _good_sales_bp_dict(timeliness=15.0, include_status=False)
+
+        # Direction 1: malformed Attempt 1 (1222/444) -> valid Attempt 2 (1333/555)
+        draft1 = plan_offline(
+            df,
+            prof,
+            q,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b: _chat_ok(QWEN35_NAME, f'{{"bad":"{SENTINEL_SECRET}"', done_reason="stop", pec=1222, ec=444),
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(_good_sales_bp_dict()), pec=1333, ec=555),
+                    ],
+                ),
+            ),
+        )
+        self.assertEqual(draft1.attempts.first_attempt.prompt_eval_count, 1222)
+        self.assertEqual(draft1.attempts.first_attempt.eval_count, 444)
+        self.assertIs(draft1.attempts.first_attempt.done, True)
+        self.assertEqual(draft1.attempts.first_attempt.done_reason, "stop")
+        self.assertEqual(draft1.attempts.second_attempt.prompt_eval_count, 1333)  # type: ignore[union-attr]
+        self.assertEqual(draft1.attempts.second_attempt.eval_count, 555)  # type: ignore[union-attr]
+
+        # Direction 2: partial Attempt 1 -> length-truncated Attempt 2 (with sentinel & absent/bad edge)
+        draft2 = plan_offline(
+            df,
+            prof,
+            q,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_partial), pec=1010, ec=222),
+                        lambda _b: _chat_ok(QWEN35_NAME, f"{SENTINEL_SECRET} trunc", done_reason="length", pec=1401, ec=1400),
+                    ],
+                ),
+            ),
+        )
+        self.assertEqual(draft2.attempts.second_attempt.status, "draft_rejected")  # type: ignore[union-attr]
+        self.assertEqual(draft2.attempts.second_attempt.prompt_eval_count, 1401)  # type: ignore[union-attr]
+        self.assertEqual(draft2.attempts.second_attempt.eval_count, 1400)  # type: ignore[union-attr]
+        self.assertIs(draft2.attempts.second_attempt.done, True)  # type: ignore[union-attr]
+        self.assertEqual(draft2.attempts.second_attempt.done_reason, "length")  # type: ignore[union-attr]
+        self.assertNotIn(SENTINEL_SECRET, repr(draft2) + repr(draft2.attempts))
+
+        # Both attempts fail draft_rejected -> both preserve observed counts (incl. absent eval_count & bool rejected)
+        with self.assertRaises(OfflinePlanError) as ctx_both:
+            plan_offline(
+                df,
+                prof,
+                q,
+                OllamaProvider(
+                    self.model,
+                    transport=_scripted_transport(
+                        QWEN35_NAME,
+                        QWEN35_DIGEST,
+                        [
+                            lambda _b: httpx.Response(
+                                200,
+                                json={
+                                    "model": QWEN35_NAME,
+                                    "message": {"role": "assistant", "content": "bad1"},
+                                    "done": True,
+                                    "done_reason": "stop",
+                                    "prompt_eval_count": 1100,
+                                },
+                            ),
+                            lambda _b: httpx.Response(
+                                200,
+                                json={
+                                    "model": QWEN35_NAME,
+                                    "message": {"role": "assistant", "content": "bad2"},
+                                    "done": True,
+                                    "done_reason": "length",
+                                    "prompt_eval_count": True,
+                                    "eval_count": -5,
+                                },
+                            ),
+                        ],
+                    ),
+                ),
+            )
+        self.assertEqual(ctx_both.exception.first_attempt.prompt_eval_count, 1100)  # type: ignore[union-attr]
+        self.assertIsNone(ctx_both.exception.first_attempt.eval_count)  # type: ignore[union-attr]
+        self.assertIsNone(ctx_both.exception.second_attempt.prompt_eval_count)  # type: ignore[union-attr]
+        self.assertIsNone(ctx_both.exception.second_attempt.eval_count)  # type: ignore[union-attr]
+        self.assertEqual(ctx_both.exception.second_attempt.done_reason, "length")  # type: ignore[union-attr]
+
+        # Post-chat digest drift invalidates metrics even on malformed draft
+        with self.assertRaises(OfflinePlanError) as ctx_drift:
+            plan_offline(
+                df,
+                prof,
+                q,
+                OllamaProvider(
+                    self.model,
+                    transport=_scripted_transport(
+                        QWEN35_NAME,
+                        QWEN35_DIGEST,
+                        [lambda _b: _chat_ok(QWEN35_NAME, "bad", done_reason="stop", pec=1222, ec=444)],
+                        digest_on_tag_call={2: "e" * 64},
+                    ),
+                ),
+            )
+        self.assertEqual(ctx_drift.exception.code, "model_changed")
+        self.assertIsNone(ctx_drift.exception.first_attempt.prompt_eval_count)  # type: ignore[union-attr]
+        self.assertIsNone(ctx_drift.exception.first_attempt.eval_count)  # type: ignore[union-attr]
+
+    def test_no_retry_for_questionnaire_contradictions_and_retry_for_rounding_lost_freshness(self) -> None:
+        df, prof, q = _sales_fixture()
+        # Questionnaire conflict: 1 call only, zero retry even when model supplies both sides
+        q_conf = ContextQuestionnaire(
+            business_domain="Sales",
+            business_purpose="Audit.",
+            primary_key_column="order_id",
+            date_column="order_date",
+            freshness=FreshnessOptionEnum.thirty_days,
+            critical_rules_notes="amount between 1 and 5. amount between 10 and 20.",
+        )
+        bp_conf = _good_sales_bp_dict(timeliness=15.0, include_status=False)
+        bp_conf["suggested_rules"] = {
+            "validity_checks": [],
+            "consistency_rules": [],
+            "accuracy_rules": [
+                {"column": "amount", "rule_type": "range", "min_val": 1, "max_val": 5, "allowed_values": None, "description": "r1"},
+                {"column": "amount", "rule_type": "range", "min_val": 10, "max_val": 20, "allowed_values": None, "description": "r2"},
+            ],
+        }
+        chats_conf: list[dict[str, Any]] = []
+        draft_conf = plan_offline(
+            df,
+            prof,
+            q_conf,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_conf))],
+                    captured_chats=chats_conf,
+                ),
+            ),
+        )
+        self.assertEqual(len(chats_conf), 1)
+        self.assertEqual(draft_conf.attempts.retry_count, 0)
+        self.assertEqual(draft_conf.suggested_rules.accuracy_rules, [])
+
+        # Rounding-edge timeliness 0.00001 -> 0.0 triggers one retry for missing_freshness_priority
+        bp_tiny_fresh = _good_sales_bp_dict(timeliness=0.00001, include_status=True)
+        chats_fresh: list[dict[str, Any]] = []
+        draft_fresh = plan_offline(
+            df,
+            prof,
+            q,
+            OllamaProvider(
+                self.model,
+                transport=_scripted_transport(
+                    QWEN35_NAME,
+                    QWEN35_DIGEST,
+                    [
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(bp_tiny_fresh)),
+                        lambda _b: _chat_ok(QWEN35_NAME, json.dumps(_good_sales_bp_dict(timeliness=15.0, include_status=True))),
+                    ],
+                    captured_chats=chats_fresh,
+                ),
+            ),
+        )
+        self.assertEqual(len(chats_fresh), 2)
+        self.assertIn("missing_freshness_priority", draft_fresh.attempts.correction_codes_sent)
+        self.assertEqual(draft_fresh.weights.timeliness, 15.0)
 
     def test_sentinel_privacy_in_logs_and_errors(self) -> None:
         df, prof, q = _sales_fixture()

@@ -922,6 +922,7 @@ class OllamaProvider(LLMProvider):
         prepared: PreparedLocalEvidence,
         *,
         correction_codes: Sequence[str] | None = None,
+        metrics_out: dict[str, Any] | None = None,
     ) -> tuple[BlueprintLLMOutput, dict[str, Any]]:
         compact_payload = ""
         strict_columns: set[str] | None = None
@@ -961,14 +962,15 @@ class OllamaProvider(LLMProvider):
             "done": None,
             "done_reason": None,
         }
+        target_metrics = metrics_out if metrics_out is not None else metrics
         blueprint = self._generate_validated(
             compact_payload,
             system_prompt=system_prompt,
             response_format=build_offline_response_schema(),
             strict_columns=strict_columns,
-            metrics_out=metrics,
+            metrics_out=target_metrics,
         )
-        return blueprint, metrics
+        return blueprint, target_metrics
 
     def _generate_validated(
         self,
@@ -1029,20 +1031,24 @@ class OllamaProvider(LLMProvider):
                     http_error_code="invalid_response",
                     not_found_code="model_unavailable",
                 )
+            observed_metrics: dict[str, Any] | None = None
             if metrics_out is not None and isinstance(chat_payload, dict):
                 pec = chat_payload.get("prompt_eval_count")
                 ec = chat_payload.get("eval_count")
                 done_val = chat_payload.get("done")
                 raw_reason = chat_payload.get("done_reason")
-                metrics_out["prompt_eval_count"] = pec if type(pec) is int else None
-                metrics_out["eval_count"] = ec if type(ec) is int else None
-                metrics_out["done"] = done_val if type(done_val) is bool else None
                 if raw_reason in ("stop", "length", "load", "unload"):
-                    metrics_out["done_reason"] = raw_reason
+                    safe_reason: str | None = raw_reason
                 elif raw_reason is not None:
-                    metrics_out["done_reason"] = "other"
+                    safe_reason = "other"
                 else:
-                    metrics_out["done_reason"] = None
+                    safe_reason = None
+                observed_metrics = {
+                    "prompt_eval_count": pec if (type(pec) is int and pec >= 0) else None,
+                    "eval_count": ec if (type(ec) is int and ec >= 0) else None,
+                    "done": done_val if type(done_val) is bool else None,
+                    "done_reason": safe_reason,
+                }
 
             blueprint: BlueprintLLMOutput | None = None
             draft_rejected_msg: str | None = None
@@ -1066,6 +1072,11 @@ class OllamaProvider(LLMProvider):
             with _open_session(self._transport, METADATA_TIMEOUT) as (client, active_transport):
                 post_tags = _fetch_tags(client, active_transport)
                 _verify_selected_tag(post_tags, self._model, phase="during generation")
+
+            # Publish observed metrics only after post-chat identity verification
+            # confirms the response came from the selected verified local model.
+            if metrics_out is not None and observed_metrics is not None:
+                metrics_out.update(observed_metrics)
 
             if draft_rejected_msg is not None:
                 raise OllamaError(

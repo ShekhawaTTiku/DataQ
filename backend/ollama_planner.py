@@ -245,10 +245,39 @@ def _filter_allowlisted_codes(codes: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(sorted({c for c in codes if c in ALLOWED_CORRECTION_CODES}))
 
 
+def _has_useful_checks(ver: VerificationResult) -> bool:
+    """Return True when the verified draft has at least one executable, implicit, or built-in check."""
+    has_explicit = any(
+        r.enabled
+        for grp in (
+            ver.suggested_rules.validity_checks,
+            ver.suggested_rules.consistency_rules,
+            ver.suggested_rules.accuracy_rules,
+        )
+        for r in grp
+    )
+    has_implicit = bool(ver.implicit_validity_active and ver.resolved_validity_checks)
+    has_builtin = any(item.status == "covered_builtin" for item in ver.coverage)
+    return has_explicit or has_implicit or has_builtin
+
+
+def _is_usable_draft(ver: VerificationResult) -> bool:
+    """Require usable weights and reject empty drafts stripped of checks or omitting requirements."""
+    if not ver.weight_report.is_usable:
+        return False
+    if _has_useful_checks(ver):
+        return True
+    if ver.executable_total_count > 0 or ver.excluded_rules:
+        return False
+    return True
+
+
 def _is_better_verification(candidate: VerificationResult, incumbent: VerificationResult) -> bool:
     """Compare two verified results conservatively without inventing quality claims."""
-    if candidate.weight_report.is_usable != incumbent.weight_report.is_usable:
-        return candidate.weight_report.is_usable
+    cand_usable = _is_usable_draft(candidate)
+    inc_usable = _is_usable_draft(incumbent)
+    if cand_usable != inc_usable:
+        return cand_usable
     if candidate.executable_covered_count != incumbent.executable_covered_count:
         return candidate.executable_covered_count > incumbent.executable_covered_count
     if len(candidate.repair_codes) != len(incumbent.repair_codes):
@@ -344,9 +373,10 @@ def _safe_call(
     caught: OllamaError | None = None
     unexpected = False
     try:
-        blueprint, metrics = provider._generate_evidence_with_metrics(
+        blueprint, _returned_metrics = provider._generate_evidence_with_metrics(
             prepared,
             correction_codes=correction_codes,
+            metrics_out=metrics,
         )
     except OllamaError as exc:
         caught = exc
@@ -354,7 +384,21 @@ def _safe_call(
         unexpected = True
     elapsed = round(max(0.0, time.monotonic() - started), 4)
     if unexpected:
+        metrics = {
+            "prompt_eval_count": None,
+            "eval_count": None,
+            "done": None,
+            "done_reason": None,
+        }
         caught = OllamaError("invalid_response", "Local offline planning call failed internally.")
+    elif caught is not None and not (caught.code == "invalid_response" and caught.reason == "draft_rejected"):
+        # Never attribute infrastructure, envelope, runtime, or identity errors to the model.
+        metrics = {
+            "prompt_eval_count": None,
+            "eval_count": None,
+            "done": None,
+            "done_reason": None,
+        }
     return blueprint, metrics, elapsed, caught
 
 
@@ -453,7 +497,8 @@ def plan_offline(
     else:
         assert bp1 is not None
         ver1 = verify_blueprint(df, profile, questionnaire, bp1, requirements=req_report)
-        has_gap1 = bool(ver1.repair_codes) or not ver1.weight_report.is_usable
+        usable1 = _is_usable_draft(ver1)
+        has_gap1 = bool(ver1.repair_codes) or not usable1
         rec1 = AttemptRecord(
             attempt_number=1,
             status="accepted_with_gaps" if has_gap1 else "accepted",
@@ -463,15 +508,15 @@ def plan_offline(
             done=m1["done"],
             done_reason=m1["done_reason"],
             raw_weight_sum=ver1.weight_report.raw_total,
-            usable_after_verification=ver1.weight_report.is_usable,
+            usable_after_verification=usable1,
             executable_covered_count=ver1.executable_covered_count,
             executable_total_count=ver1.executable_total_count,
             repair_codes=ver1.repair_codes,
         )
-        correction_codes = _filter_allowlisted_codes(ver1.repair_codes)
+        correction_codes = _filter_allowlisted_codes(ver1.retryable_repair_codes)
 
-    # 4. Clean usable draft with no repairable issues -> return immediately (1 call)
-    if ver1 is not None and ver1.weight_report.is_usable and not correction_codes:
+    # 4. Clean usable draft with no retryable issues -> return immediately (1 call)
+    if ver1 is not None and _is_usable_draft(ver1) and not correction_codes:
         diagnostics = AttemptDiagnostics(
             first_attempt=rec1,
             second_attempt=None,
@@ -515,11 +560,8 @@ def plan_offline(
     )
 
     if err2 is not None:
-        rec2_status: AttemptStatus = (
-            "draft_rejected"
-            if (err2.code == "invalid_response" and err2.reason == "draft_rejected")
-            else "error"
-        )
+        is_recoverable_draft = err2.code == "invalid_response" and err2.reason == "draft_rejected"
+        rec2_status: AttemptStatus = "draft_rejected" if is_recoverable_draft else "error"
         rec2 = AttemptRecord(
             attempt_number=2,
             status=rec2_status,
@@ -532,10 +574,14 @@ def plan_offline(
             done_reason=m2["done_reason"],
             usable_after_verification=False,
         )
-        # Never swallow security/identity/runtime/transport failures on Attempt 2
-        if err2.code in _SECURITY_OR_RUNTIME_CODES:
+        # Fail closed on every non-draft_rejected error on Attempt 2
+        # (provider, transport, timeout, envelope, remote indicator, internal, or identity).
+        if not is_recoverable_draft:
+            plan_code2: OfflinePlanErrorCode = (
+                err2.code if err2.code in _VALID_PLAN_ERROR_CODES else "invalid_response"  # type: ignore[assignment]
+            )
             raise OfflinePlanError(
-                err2.code,  # type: ignore[arg-type]
+                plan_code2,
                 err2.message,
                 baseline_recommended=True,
                 retry_count=1,
@@ -543,8 +589,9 @@ def plan_offline(
                 second_attempt=rec2,
                 correction_codes_sent=correction_codes,
             ) from None
-        # If Attempt 1 produced a usable safe draft, return it with explicit residual gaps
-        if bp1 is not None and ver1 is not None and ver1.weight_report.is_usable:
+        # Only after a genuine identity-verified draft rejection may a usable
+        # Attempt 1 partial draft be returned with explicit residual gaps.
+        if bp1 is not None and ver1 is not None and _is_usable_draft(ver1):
             diagnostics = AttemptDiagnostics(
                 first_attempt=rec1,
                 second_attempt=rec2,
@@ -573,7 +620,8 @@ def plan_offline(
 
     assert bp2 is not None
     ver2 = verify_blueprint(df, profile, questionnaire, bp2, requirements=req_report)
-    has_gap2 = bool(ver2.repair_codes) or not ver2.weight_report.is_usable
+    usable2 = _is_usable_draft(ver2)
+    has_gap2 = bool(ver2.repair_codes) or not usable2
     rec2 = AttemptRecord(
         attempt_number=2,
         status="accepted_with_gaps" if has_gap2 else "accepted",
@@ -583,7 +631,7 @@ def plan_offline(
         done=m2["done"],
         done_reason=m2["done_reason"],
         raw_weight_sum=ver2.weight_report.raw_total,
-        usable_after_verification=ver2.weight_report.is_usable,
+        usable_after_verification=usable2,
         executable_covered_count=ver2.executable_covered_count,
         executable_total_count=ver2.executable_total_count,
         repair_codes=ver2.repair_codes,
@@ -594,12 +642,12 @@ def plan_offline(
     chosen_ver: VerificationResult | None = None
     used_attempt = 0
 
-    if ver1 is not None and bp1 is not None and ver1.weight_report.is_usable:
-        if ver2.weight_report.is_usable and _is_better_verification(ver2, ver1):
+    if ver1 is not None and bp1 is not None and _is_usable_draft(ver1):
+        if usable2 and _is_better_verification(ver2, ver1):
             chosen_bp, chosen_ver, used_attempt = bp2, ver2, 2
         else:
             chosen_bp, chosen_ver, used_attempt = bp1, ver1, 1
-    elif ver2.weight_report.is_usable:
+    elif usable2:
         chosen_bp, chosen_ver, used_attempt = bp2, ver2, 2
 
     if chosen_bp is None or chosen_ver is None:

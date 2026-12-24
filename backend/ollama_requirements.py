@@ -39,6 +39,7 @@ RequirementKind = Literal[
     "ambiguous",
     "unsupported",
     "contradiction",
+    "unit_annotation",
     "uncovered_clause",
 ]
 
@@ -145,11 +146,233 @@ _NATURAL_OP_PATTERNS: tuple[tuple[re.Pattern[str], ComparisonOperatorEnum], ...]
     (re.compile(r"\b(?:must|should|shall)?\s*(?:be\s+)?(?:equal\s+to|equals|match(?:es)?)\b", re.I), ComparisonOperatorEnum.eq),
 )
 
-_CONDITIONAL_RE = re.compile(
-    r"^\s*(?:if|when|whenever|unless|provided\s+that|for\s+(?:only|completed|closed|active|open|cancelled|pending)\b)\b"
-    r"|\bif\b.+\b(?:then|must|should|shall)\b"
-    r"|\bonly\s+(?:if|when|for|after)\b",
+_LEADING_CONDITIONAL_RE = re.compile(
+    r"^\s*(?:if|when|whenever|unless|provided\s+that|assuming(?:\s+that)?|given\s+that|in\s+case|once|as\s+long\s+as|"
+    r"for\s+(?:only|completed|closed|active|inactive|open|cancelled|pending|unresolved|resolved|approved|rejected|paid|unpaid|refunded|shipped)\b)\b",
     re.I,
+)
+
+_CONDITIONAL_RE = re.compile(
+    r"^\s*(?:if|when|whenever|unless|provided\s+that|assuming(?:\s+that)?|given\s+that|in\s+case|once|as\s+long\s+as|"
+    r"for\s+(?:only|completed|closed|active|inactive|open|cancelled|pending|unresolved|resolved|approved|rejected|paid|unpaid|refunded|shipped)\b)\b"
+    r"|\b(?:if|when|whenever|unless|provided\s+that|assuming(?:\s+that)?|given\s+that|in\s+case|as\s+long\s+as|"
+    r"except\s+(?:if|when|for)|only\s+(?:if|when|for|after|before|while|unless))\b"
+    r"|\bwhere\s+[a-z0-9_]+\s+(?:is|are|=|==|!=|<|<=|>|>=|equals?)\b",
+    re.I,
+)
+
+_NEGATED_ALLOW_NEGATIVE_RE = re.compile(
+    r"\b(?:must\s+not|should\s+not|shall\s+not|cannot|can't|do\s+not|don't|never)\s+(?:be\s+negative|allow\s+(?:negative|signed))\b"
+    r"|\b(?:negative|signed)\s+(?:values|amounts|entries|numbers|postings)\s+(?:are|is)\s+not\s+(?:allowed|permitted|valid|legitimate)\b",
+    re.I,
+)
+
+_NO_VALIDATE_PATTERNS = (
+    re.compile(
+        r"^(?:do\s+not|don't|never|skip|omit|ignore|avoid|exclude)\s+"
+        r"(?:validat(?:e|ing)|verify(?:ing)?|check(?:ing)?|enforc(?:e|ing)|requir(?:e|ing)|add(?:ing)?|run(?:ning)?)\s+"
+        r"(?:the\s+|a\s+|an\s+|any\s+)?(.+)$",
+        re.I,
+    ),
+    re.compile(
+        r"^no\s+need\s+to\s+(?:validate|verify|check|enforce)\s+(?:the\s+|a\s+|an\s+|any\s+)?(.+)$",
+        re.I,
+    ),
+    re.compile(
+        r"^(.+?)\s+(?:must|should|shall|need)\s+not\s+be\s+(?:validated|verified|checked|enforced)(?:\s+as\s+.+)?$",
+        re.I,
+    ),
+    re.compile(
+        r"^(.+?)\s+(?:validation|verification|check)\s+is\s+(?:not\s+required|disabled|skipped|omitted|excluded)$",
+        re.I,
+    ),
+)
+
+_UNIT_ASSIGN_RE = re.compile(
+    r"^(.+?)\s+(?:(?:is|are|values?\s+are)\s+)?(?:measured\s+|recorded\s+|expressed\s+|stored\s+|denominated\s+|reported\s+)?(?:in|uses?)\s+([$€£¥₹%]|[A-Za-z°/%_]{1,20})$",
+    re.I,
+)
+
+_CLAUSE_COND_WORD_RE = re.compile(
+    r"\b(?:if|when|whenever|unless|provided|except|where|assuming|once|until)\b|[<>=!≤≥≠]",
+    re.I,
+)
+
+_NEGATED_LIST_GUARD_RE = re.compile(
+    r"\b(?:must|should|shall)\s+not\b|\bcannot\b|\bcan't\b|\bdo\s+not\b|\bdon't\b|\bnever\b",
+    re.I,
+)
+
+_UNIT_PAREN_RE = re.compile(r"\(([^()]{1,24})\)")
+
+_MULTI_CHAR_UNITS: dict[str, tuple[str, str]] = {
+    "usd": ("currency", "usd"),
+    "dollar": ("currency", "usd"),
+    "dollars": ("currency", "usd"),
+    "eur": ("currency", "eur"),
+    "euro": ("currency", "eur"),
+    "euros": ("currency", "eur"),
+    "gbp": ("currency", "gbp"),
+    "jpy": ("currency", "jpy"),
+    "yen": ("currency", "jpy"),
+    "inr": ("currency", "inr"),
+    "rupee": ("currency", "inr"),
+    "rupees": ("currency", "inr"),
+    "cad": ("currency", "cad"),
+    "aud": ("currency", "aud"),
+    "chf": ("currency", "chf"),
+    "cny": ("currency", "cny"),
+    "rmb": ("currency", "cny"),
+    "sgd": ("currency", "sgd"),
+    "hkd": ("currency", "hkd"),
+    "nzd": ("currency", "nzd"),
+    "sek": ("currency", "sek"),
+    "nok": ("currency", "nok"),
+    "dkk": ("currency", "dkk"),
+    "mxn": ("currency", "mxn"),
+    "brl": ("currency", "brl"),
+    "zar": ("currency", "zar"),
+    "krw": ("currency", "krw"),
+    "aed": ("currency", "aed"),
+    "pct": ("ratio", "pct"),
+    "percent": ("ratio", "pct"),
+    "percentage": ("ratio", "pct"),
+    "kw": ("power", "kw"),
+    "mw": ("power", "mw"),
+    "gw": ("power", "gw"),
+    "watt": ("power", "w"),
+    "watts": ("power", "w"),
+    "wh": ("energy", "wh"),
+    "kwh": ("energy", "kwh"),
+    "mwh": ("energy", "mwh"),
+    "gwh": ("energy", "gwh"),
+    "kj": ("energy", "kj"),
+    "mj": ("energy", "mj"),
+    "btu": ("energy", "btu"),
+    "mg": ("mass", "mg"),
+    "gram": ("mass", "g"),
+    "grams": ("mass", "g"),
+    "kg": ("mass", "kg"),
+    "kgs": ("mass", "kg"),
+    "kilogram": ("mass", "kg"),
+    "kilograms": ("mass", "kg"),
+    "oz": ("mass", "oz"),
+    "ounce": ("mass", "oz"),
+    "ounces": ("mass", "oz"),
+    "lb": ("mass", "lb"),
+    "lbs": ("mass", "lb"),
+    "pound": ("mass", "lb"),
+    "pounds": ("mass", "lb"),
+    "ton": ("mass", "t"),
+    "tons": ("mass", "t"),
+    "tonne": ("mass", "t"),
+    "tonnes": ("mass", "t"),
+    "mm": ("length", "mm"),
+    "cm": ("length", "cm"),
+    "km": ("length", "km"),
+    "meter": ("length", "m"),
+    "meters": ("length", "m"),
+    "metre": ("length", "m"),
+    "metres": ("length", "m"),
+    "inch": ("length", "in"),
+    "inches": ("length", "in"),
+    "ft": ("length", "ft"),
+    "foot": ("length", "ft"),
+    "feet": ("length", "ft"),
+    "yd": ("length", "yd"),
+    "yard": ("length", "yd"),
+    "yards": ("length", "yd"),
+    "mi": ("length", "mi"),
+    "mile": ("length", "mi"),
+    "miles": ("length", "mi"),
+    "ml": ("volume", "ml"),
+    "liter": ("volume", "l"),
+    "liters": ("volume", "l"),
+    "litre": ("volume", "l"),
+    "litres": ("volume", "l"),
+    "gal": ("volume", "gal"),
+    "gallon": ("volume", "gal"),
+    "gallons": ("volume", "gal"),
+    "celsius": ("temperature", "c"),
+    "fahrenheit": ("temperature", "f"),
+    "kelvin": ("temperature", "k"),
+    "ms": ("duration", "ms"),
+    "msec": ("duration", "ms"),
+    "millisecond": ("duration", "ms"),
+    "milliseconds": ("duration", "ms"),
+    "sec": ("duration", "s"),
+    "secs": ("duration", "s"),
+    "second": ("duration", "s"),
+    "seconds": ("duration", "s"),
+    "minute": ("duration", "min"),
+    "minutes": ("duration", "min"),
+    "hr": ("duration", "h"),
+    "hrs": ("duration", "h"),
+    "hour": ("duration", "h"),
+    "hours": ("duration", "h"),
+    "day": ("duration", "d"),
+    "days": ("duration", "d"),
+    "wk": ("duration", "wk"),
+    "wks": ("duration", "wk"),
+    "week": ("duration", "wk"),
+    "weeks": ("duration", "wk"),
+    "month": ("duration", "mo"),
+    "months": ("duration", "mo"),
+    "yr": ("duration", "yr"),
+    "yrs": ("duration", "yr"),
+    "year": ("duration", "yr"),
+    "years": ("duration", "yr"),
+    "kmh": ("speed", "kmh"),
+    "kph": ("speed", "kmh"),
+    "mph": ("speed", "mph"),
+    "mps": ("speed", "mps"),
+    "kb": ("data", "kb"),
+    "mb": ("data", "mb"),
+    "gb": ("data", "gb"),
+    "tb": ("data", "tb"),
+}
+
+_PAREN_ONLY_UNITS: dict[str, tuple[str, str]] = {
+    "c": ("temperature", "c"),
+    "°c": ("temperature", "c"),
+    "f": ("temperature", "f"),
+    "°f": ("temperature", "f"),
+    "k": ("temperature", "k"),
+    "m": ("length", "m"),
+    "in": ("length", "in"),
+    "g": ("mass", "g"),
+    "t": ("mass", "t"),
+    "l": ("volume", "l"),
+    "w": ("power", "w"),
+    "j": ("energy", "j"),
+    "s": ("duration", "s"),
+    "h": ("duration", "h"),
+    "d": ("duration", "d"),
+    "min": ("duration", "min"),
+    "mins": ("duration", "min"),
+    "b": ("data", "b"),
+}
+
+_SYMBOL_UNITS: dict[str, tuple[str, str]] = {
+    "$": ("currency", "usd"),
+    "€": ("currency", "eur"),
+    "£": ("currency", "gbp"),
+    "¥": ("currency", "jpy"),
+    "₹": ("currency", "inr"),
+    "%": ("ratio", "pct"),
+}
+
+_OP_RELATION_SETS: dict[ComparisonOperatorEnum, frozenset[str]] = {
+    ComparisonOperatorEnum.lt: frozenset({"lt"}),
+    ComparisonOperatorEnum.le: frozenset({"lt", "eq"}),
+    ComparisonOperatorEnum.eq: frozenset({"eq"}),
+    ComparisonOperatorEnum.ne: frozenset({"lt", "gt"}),
+    ComparisonOperatorEnum.ge: frozenset({"eq", "gt"}),
+    ComparisonOperatorEnum.gt: frozenset({"gt"}),
+}
+
+_TIME_CONTEXT_TOKENS = frozenset(
+    {"time", "dur", "duration", "cycle", "wait", "elapsed", "response", "resolution", "latency", "age", "delay"}
 )
 
 _FORBIDDEN_COMP_PATTERNS = (
@@ -293,6 +516,8 @@ __all__ = [
     "ExtractedRequirement",
     "RequirementKind",
     "RequirementReport",
+    "detect_unit_conflict",
+    "extract_column_unit",
     "extract_requirements",
     "match_column_reference",
 ]
@@ -346,6 +571,11 @@ class RequirementReport:
     optional_blank_columns: frozenset[str]
     has_optional_blank_global: bool
     contradictions: tuple[str, ...]
+    conflicting_req_ids: frozenset[str] = frozenset()
+    no_validate_columns: frozenset[str] = frozenset()
+    no_validate_formats: frozenset[ValidityFormatEnum] = frozenset()
+    column_units: tuple[tuple[str, str, str], ...] = ()
+    conflicting_unit_columns: frozenset[str] = frozenset()
 
 
 def _normalize_text(text: str) -> str:
@@ -379,6 +609,62 @@ def _clean_ref_phrase(phrase: str) -> str:
 
 def _pair_key(a: str, b: str) -> tuple[str, str]:
     return (a, b) if a < b else (b, a)
+
+
+def _parse_unit_token(raw: str, *, allow_paren_only: bool = False) -> tuple[str, str] | None:
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in _SYMBOL_UNITS:
+        return _SYMBOL_UNITS[cleaned]
+    if cleaned in _MULTI_CHAR_UNITS:
+        return _MULTI_CHAR_UNITS[cleaned]
+    if allow_paren_only and cleaned in _PAREN_ONLY_UNITS:
+        return _PAREN_ONLY_UNITS[cleaned]
+    return None
+
+
+def extract_column_unit(col_name: str) -> tuple[str, str] | None:
+    """Conservatively detect an explicit unit or currency from a column name."""
+    if not col_name:
+        return None
+    for m in _UNIT_PAREN_RE.finditer(col_name):
+        unit = _parse_unit_token(m.group(1), allow_paren_only=True)
+        if unit is not None:
+            return unit
+    raw_tokens = [tok for tok in re.split(r"[\s_\-/()]+", col_name.lower()) if tok]
+    has_time_context = bool(set(raw_tokens) & _TIME_CONTEXT_TOKENS)
+    for tok in raw_tokens:
+        if tok in _SYMBOL_UNITS:
+            return _SYMBOL_UNITS[tok]
+        for sym in _SYMBOL_UNITS:
+            if sym in tok:
+                return _SYMBOL_UNITS[sym]
+        if tok in ("min", "mins") and has_time_context:
+            return ("duration", "min")
+        if tok in _MULTI_CHAR_UNITS:
+            return _MULTI_CHAR_UNITS[tok]
+    return None
+
+
+def detect_unit_conflict(
+    left_col: str,
+    right_col: str,
+    req_report: RequirementReport,
+) -> tuple[str, str] | None:
+    """Return ``(left_unit_label, right_unit_label)`` if comparing the columns conflicts on unit/currency."""
+    units_map: dict[str, tuple[str, str]] = {
+        col: (fam, canon) for col, fam, canon in req_report.column_units
+    }
+    if left_col in req_report.conflicting_unit_columns:
+        return ("conflicting_unit", "conflicting_unit")
+    if right_col in req_report.conflicting_unit_columns:
+        return ("conflicting_unit", "conflicting_unit")
+    u_left = units_map.get(left_col) or extract_column_unit(left_col)
+    u_right = units_map.get(right_col) or extract_column_unit(right_col)
+    if u_left is not None and u_right is not None and u_left != u_right:
+        return (u_left[1].upper(), u_right[1].upper())
+    return None
 
 
 def _parse_finite_float(raw: str) -> float | None:
@@ -543,8 +829,10 @@ def _split_allowed_values(raw_list: str) -> list[str] | None:
     # Sanity check: reject overly verbose prose mistaken for an enum list
     if any(len(v) > 80 or len(v.split()) > 6 for v in values):
         return None
-    # Reject lists that look like "below or above ..."
+    # Reject lists that look like "below or above ..." or leaked conditional/operator text
     if any(v.lower() in ("below", "above", "less", "greater", "before", "after", "negative", "positive") for v in values):
+        return None
+    if any(_CLAUSE_COND_WORD_RE.search(v) for v in values):
         return None
     # Deduplicate case-insensitively preserving first spelling
     deduped: list[str] = []
@@ -618,7 +906,163 @@ def _detect_mentioned_columns(clause: str, columns: list[dict[str, Any]]) -> lis
     return hits
 
 
-def _parse_clause(
+def _empty_parse_state() -> tuple[
+    list[tuple[str, str]],
+    tuple[bool, set[str]],
+    tuple[bool, set[str]],
+    tuple[bool, set[str]],
+    tuple[bool, set[str]],
+    tuple[set[str], set[ValidityFormatEnum]],
+    dict[str, tuple[str, str]],
+]:
+    return (
+        [],
+        (False, set()),
+        (False, set()),
+        (False, set()),
+        (False, set()),
+        (set(), set()),
+        {},
+    )
+
+
+def _extract_scoped_columns(clause: str, subject_phrase: str | None, columns: list[dict[str, Any]]) -> tuple[list[str], tuple[str, ...]]:
+    """Resolve exception target columns strictly, returning (matched_cols, ambiguous_candidates)."""
+    if subject_phrase:
+        matched_cols: list[str] = []
+        ambig: list[str] = []
+        for part in _split_subject_list(subject_phrase):
+            col_m = match_column_reference(part, columns)
+            if col_m.status == "matched" and col_m.column:
+                if col_m.column not in matched_cols:
+                    matched_cols.append(col_m.column)
+            elif col_m.status == "ambiguous":
+                ambig.extend(col_m.candidates)
+        if matched_cols or ambig:
+            return matched_cols, tuple(dict.fromkeys(ambig))
+    return _detect_mentioned_columns(clause, columns), ()
+
+
+def _parse_no_validate(
+    clause: str,
+    columns: list[dict[str, Any]],
+    clause_idx: int,
+    source: RequirementSource,
+    next_id: Any,
+) -> tuple[
+    list[ExtractedRequirement],
+    set[str],
+    set[ValidityFormatEnum],
+] | None:
+    stripped = clause.strip()
+    target_raw: str | None = None
+    for pat in _NO_VALIDATE_PATTERNS:
+        m = pat.match(stripped)
+        if m:
+            target_raw = m.group(1).strip()
+            break
+    if target_raw is None:
+        return None
+
+    # Ignore forbidden-comparison / no-upper / no-lower phrases handled earlier
+    if re.search(r"\b(?:upper|lower)\s+(?:limit|bound)\b|\ballowed\s+(?:values|list)\b|\bcompare\b", target_raw, re.I):
+        return None
+
+    # Handle "email format on billing_contact" / "checks for customer_email"
+    m_on = re.match(r"^(.+?)\s+(?:on|for)\s+(.+)$", target_raw, re.I)
+    if m_on:
+        col_part = m_on.group(2).strip()
+        target_phrase = col_part
+    else:
+        target_phrase = re.sub(
+            r"\s+(?:format|rule|check|checks|validation|verification|values?|entries?|column|field)s?$",
+            "",
+            target_raw,
+            flags=re.I,
+        ).strip()
+
+    no_val_cols: set[str] = set()
+    no_val_fmts: set[ValidityFormatEnum] = set()
+    reqs: list[ExtractedRequirement] = []
+
+    parts = _split_subject_list(target_phrase)
+    matched_any = False
+    for part in parts:
+        clean_part = re.sub(r"^(?:the|a|an|any|all|valid)\s+", "", part.strip(), flags=re.I).strip()
+        col_m = match_column_reference(clean_part, columns)
+        if col_m.status == "matched" and col_m.column:
+            matched_any = True
+            no_val_cols.add(col_m.column)
+            reqs.append(
+                ExtractedRequirement(
+                    req_id=next_id(),
+                    kind="negation",
+                    source=source,
+                    clause_index=clause_idx,
+                    executable=False,
+                    summary=f"Explicitly do not validate '{col_m.column}'.",
+                    column=col_m.column,
+                    detail_code="no_validate_column",
+                )
+            )
+        elif col_m.status == "ambiguous":
+            matched_any = True
+            no_val_cols.update(col_m.candidates)
+            reqs.append(
+                ExtractedRequirement(
+                    req_id=next_id(),
+                    kind="ambiguous",
+                    source=source,
+                    clause_index=clause_idx,
+                    executable=False,
+                    summary=f"Ambiguous opt-out target '{clean_part[:80]}'; blocking heuristic validation on candidates.",
+                    ambiguous_candidates=col_m.candidates,
+                    detail_code="ambiguous_no_validate_target",
+                )
+            )
+        else:
+            low_p = clean_part.lower()
+            fmt_hit: ValidityFormatEnum | None = None
+            if "email" in low_p or "e-mail" in low_p:
+                fmt_hit = ValidityFormatEnum.email
+            elif any(w in low_p for w in ("datetime", "timestamp", "date")):
+                fmt_hit = ValidityFormatEnum.datetime
+            elif "bool" in low_p:
+                fmt_hit = ValidityFormatEnum.boolean
+            elif any(w in low_p for w in ("numeric", "number")):
+                fmt_hit = ValidityFormatEnum.numeric
+            if fmt_hit is not None:
+                matched_any = True
+                no_val_fmts.add(fmt_hit)
+                reqs.append(
+                    ExtractedRequirement(
+                        req_id=next_id(),
+                        kind="negation",
+                        source=source,
+                        clause_index=clause_idx,
+                        executable=False,
+                        summary=f"Explicitly do not validate {fmt_hit.value} format.",
+                        expected_format=fmt_hit,
+                        detail_code="no_validate_format",
+                    )
+                )
+
+    if not matched_any:
+        reqs.append(
+            ExtractedRequirement(
+                req_id=next_id(),
+                kind="negation",
+                source=source,
+                clause_index=clause_idx,
+                executable=False,
+                summary=f"Negative validation instruction requires manual review: {stripped[:160]}",
+                detail_code="explicit_exclusion",
+            )
+        )
+    return reqs, no_val_cols, no_val_fmts
+
+
+def _parse_single_clause(
     clause: str,
     columns: list[dict[str, Any]],
     clause_idx: int,
@@ -631,6 +1075,8 @@ def _parse_clause(
     tuple[bool, set[str]],
     tuple[bool, set[str]],
     tuple[bool, set[str]],
+    tuple[set[str], set[ValidityFormatEnum]],
+    dict[str, tuple[str, str]],
 ]:
     reqs: list[ExtractedRequirement] = []
     forbidden_pairs: list[tuple[str, str]] = []
@@ -642,8 +1088,32 @@ def _parse_clause(
     no_lower_cols: set[str] = set()
     opt_blank_global = False
     opt_blank_cols: set[str] = set()
+    no_val_cols: set[str] = set()
+    no_val_fmts: set[ValidityFormatEnum] = set()
+    unit_map: dict[str, tuple[str, str]] = {}
 
-    # 1. Explicit conditional clauses must NEVER become unconditional requirements
+    def _pack() -> tuple[
+        list[ExtractedRequirement],
+        list[tuple[str, str]],
+        tuple[bool, set[str]],
+        tuple[bool, set[str]],
+        tuple[bool, set[str]],
+        tuple[bool, set[str]],
+        tuple[set[str], set[ValidityFormatEnum]],
+        dict[str, tuple[str, str]],
+    ]:
+        return (
+            reqs,
+            forbidden_pairs,
+            (allow_neg_global, allow_neg_cols),
+            (no_upper_global, no_upper_cols),
+            (no_lower_global, no_lower_cols),
+            (opt_blank_global, opt_blank_cols),
+            (no_val_cols, no_val_fmts),
+            unit_map,
+        )
+
+    # 1. Explicit conditional clauses (leading OR trailing) must NEVER become unconditional requirements
     if _CONDITIONAL_RE.search(clause):
         reqs.append(
             ExtractedRequirement(
@@ -656,14 +1126,7 @@ def _parse_clause(
                 detail_code="conditional_rule",
             )
         )
-        return (
-            reqs,
-            forbidden_pairs,
-            (allow_neg_global, allow_neg_cols),
-            (no_upper_global, no_upper_cols),
-            (no_lower_global, no_lower_cols),
-            (opt_blank_global, opt_blank_cols),
-        )
+        return _pack()
 
     # 2. Explicit forbidden comparisons (e.g. "Stock can be below or above the reorder level")
     for pat in _FORBIDDEN_COMP_PATTERNS:
@@ -691,14 +1154,7 @@ def _parse_clause(
                             detail_code="explicit_no_comparison",
                         )
                     )
-                    return (
-                        reqs,
-                        forbidden_pairs,
-                        (allow_neg_global, allow_neg_cols),
-                        (no_upper_global, no_upper_cols),
-                        (no_lower_global, no_lower_cols),
-                        (opt_blank_global, opt_blank_cols),
-                    )
+                    return _pack()
             reqs.append(
                 ExtractedRequirement(
                     req_id=next_id(),
@@ -711,21 +1167,54 @@ def _parse_clause(
                     detail_code="ambiguous_exception_columns",
                 )
             )
-            return (
-                reqs,
-                forbidden_pairs,
-                (allow_neg_global, allow_neg_cols),
-                (no_upper_global, no_upper_cols),
-                (no_lower_global, no_lower_cols),
-                (opt_blank_global, opt_blank_cols),
-            )
+            return _pack()
 
-    # 3. Signed/negative allowed exception
-    if _ALLOW_NEGATIVE_RE.search(clause):
-        mentioned = _detect_mentioned_columns(clause, columns)
-        if mentioned:
-            allow_neg_cols.update(mentioned)
-        else:
+    # 3. Explicit unit annotation ("cost is in USD", "price in EUR")
+    m_unit = _UNIT_ASSIGN_RE.match(clause.strip())
+    if m_unit:
+        parsed_unit = _parse_unit_token(m_unit.group(2), allow_paren_only=True)
+        if parsed_unit is not None:
+            col_m = match_column_reference(m_unit.group(1), columns)
+            if col_m.status == "matched" and col_m.column:
+                unit_map[col_m.column] = parsed_unit
+                reqs.append(
+                    ExtractedRequirement(
+                        req_id=next_id(),
+                        kind="unit_annotation",
+                        source=source,
+                        clause_index=clause_idx,
+                        executable=False,
+                        summary=f"Column '{col_m.column}' unit declared as '{parsed_unit[1].upper()}'; no automatic conversion.",
+                        column=col_m.column,
+                        detail_code="unit_annotation",
+                    )
+                )
+                return _pack()
+
+    # 4. Signed/negative allowed exception (guarded against negation and scoped to subjects)
+    if _ALLOW_NEGATIVE_RE.search(clause) and not _NEGATED_ALLOW_NEGATIVE_RE.search(clause):
+        m_subj = re.match(r"^(.+?)\s+(?:may|can)\s+be\s+negative\b", clause.strip(), re.I)
+        subj_phrase = m_subj.group(1).strip() if m_subj else None
+        matched_cols, ambig_cands = _extract_scoped_columns(clause, subj_phrase, columns)
+        if ambig_cands:
+            allow_neg_cols.update(ambig_cands)
+            reqs.append(
+                ExtractedRequirement(
+                    req_id=next_id(),
+                    kind="ambiguous",
+                    source=source,
+                    clause_index=clause_idx,
+                    executable=False,
+                    summary=f"Ambiguous signed-value exception: {clause[:160]}",
+                    ambiguous_candidates=ambig_cands,
+                    detail_code="ambiguous_exception_columns",
+                )
+            )
+            if not matched_cols:
+                return _pack()
+        if matched_cols:
+            allow_neg_cols.update(matched_cols)
+        elif not ambig_cands:
             allow_neg_global = True
         reqs.append(
             ExtractedRequirement(
@@ -735,20 +1224,13 @@ def _parse_clause(
                 clause_index=clause_idx,
                 executable=False,
                 summary="Negative/signed values are explicitly permitted.",
-                column=mentioned[0] if len(mentioned) == 1 else None,
+                column=matched_cols[0] if len(matched_cols) == 1 else None,
                 detail_code="allow_negative",
             )
         )
-        return (
-            reqs,
-            forbidden_pairs,
-            (allow_neg_global, allow_neg_cols),
-            (no_upper_global, no_upper_cols),
-            (no_lower_global, no_lower_cols),
-            (opt_blank_global, opt_blank_cols),
-        )
+        return _pack()
 
-    # 4. No upper bound / no lower bound / no allowed list exceptions
+    # 5. No upper bound / no lower bound / no allowed list exceptions
     if _NO_UPPER_BOUND_RE.search(clause):
         mentioned = _detect_mentioned_columns(clause, columns)
         if mentioned:
@@ -767,14 +1249,7 @@ def _parse_clause(
                 detail_code="no_upper_bound",
             )
         )
-        return (
-            reqs,
-            forbidden_pairs,
-            (allow_neg_global, allow_neg_cols),
-            (no_upper_global, no_upper_cols),
-            (no_lower_global, no_lower_cols),
-            (opt_blank_global, opt_blank_cols),
-        )
+        return _pack()
 
     if _NO_LOWER_BOUND_RE.search(clause):
         mentioned = _detect_mentioned_columns(clause, columns)
@@ -794,14 +1269,7 @@ def _parse_clause(
                 detail_code="no_lower_bound",
             )
         )
-        return (
-            reqs,
-            forbidden_pairs,
-            (allow_neg_global, allow_neg_cols),
-            (no_upper_global, no_upper_cols),
-            (no_lower_global, no_lower_cols),
-            (opt_blank_global, opt_blank_cols),
-        )
+        return _pack()
 
     if _NO_ALLOWED_LIST_RE.search(clause):
         reqs.append(
@@ -815,16 +1283,9 @@ def _parse_clause(
                 detail_code="no_allowed_list",
             )
         )
-        return (
-            reqs,
-            forbidden_pairs,
-            (allow_neg_global, allow_neg_cols),
-            (no_upper_global, no_upper_cols),
-            (no_lower_global, no_lower_cols),
-            (opt_blank_global, opt_blank_cols),
-        )
+        return _pack()
 
-    # 5. Optional blanks exception
+    # 6. Optional blanks exception
     if _OPTIONAL_BLANK_RE.search(clause):
         mentioned = _detect_mentioned_columns(clause, columns)
         if mentioned:
@@ -844,46 +1305,18 @@ def _parse_clause(
                 detail_code="optional_blank",
             )
         )
-        return (
-            reqs,
-            forbidden_pairs,
-            (allow_neg_global, allow_neg_cols),
-            (no_upper_global, no_upper_cols),
-            (no_lower_global, no_lower_cols),
-            (opt_blank_global, opt_blank_cols),
-        )
+        return _pack()
 
-    # 6. Compound "X and Y" sub-clause splitting (only when NOT a range/list/forbidden sentence)
-    sub_clauses = _split_compound_clause(clause)
-    if len(sub_clauses) > 1:
-        any_parsed = False
-        sub_results: list[ExtractedRequirement] = []
-        for sub in sub_clauses:
-            s_reqs, s_fp, s_an, s_nu, s_nl, s_ob = _parse_atomic_clause(sub, columns, clause_idx, source, next_id)
-            if s_reqs and all(r.kind != "uncovered_clause" for r in s_reqs):
-                any_parsed = True
-            sub_results.extend(s_reqs)
-            forbidden_pairs.extend(s_fp)
-            allow_neg_global = allow_neg_global or s_an[0]
-            allow_neg_cols.update(s_an[1])
-            no_upper_global = no_upper_global or s_nu[0]
-            no_upper_cols.update(s_nu[1])
-            no_lower_global = no_lower_global or s_nl[0]
-            no_lower_cols.update(s_nl[1])
-            opt_blank_global = opt_blank_global or s_ob[0]
-            opt_blank_cols.update(s_ob[1])
-        if any_parsed:
-            reqs.extend(sub_results)
-            return (
-                reqs,
-                forbidden_pairs,
-                (allow_neg_global, allow_neg_cols),
-                (no_upper_global, no_upper_cols),
-                (no_lower_global, no_lower_cols),
-                (opt_blank_global, opt_blank_cols),
-            )
+    # 7. Explicit opt-out of validation ("Do not validate customer email.")
+    no_val_res = _parse_no_validate(clause, columns, clause_idx, source, next_id)
+    if no_val_res is not None:
+        nv_reqs, nv_cols, nv_fmts = no_val_res
+        reqs.extend(nv_reqs)
+        no_val_cols.update(nv_cols)
+        no_val_fmts.update(nv_fmts)
+        return _pack()
 
-    # 7. Atomic clause parse
+    # 8. Atomic clause parse
     a_reqs, a_fp, a_an, a_nu, a_nl, a_ob = _parse_atomic_clause(clause, columns, clause_idx, source, next_id)
     reqs.extend(a_reqs)
     forbidden_pairs.extend(a_fp)
@@ -895,37 +1328,162 @@ def _parse_clause(
     no_lower_cols.update(a_nl[1])
     opt_blank_global = opt_blank_global or a_ob[0]
     opt_blank_cols.update(a_ob[1])
-    return (
-        reqs,
-        forbidden_pairs,
-        (allow_neg_global, allow_neg_cols),
-        (no_upper_global, no_upper_cols),
-        (no_lower_global, no_lower_cols),
-        (opt_blank_global, opt_blank_cols),
-    )
+    return _pack()
+
+
+def _parse_clause(
+    clause: str,
+    columns: list[dict[str, Any]],
+    clause_idx: int,
+    source: RequirementSource,
+    next_id: Any,
+) -> tuple[
+    list[ExtractedRequirement],
+    list[tuple[str, str]],
+    tuple[bool, set[str]],
+    tuple[bool, set[str]],
+    tuple[bool, set[str]],
+    tuple[bool, set[str]],
+    tuple[set[str], set[ValidityFormatEnum]],
+    dict[str, tuple[str, str]],
+]:
+    # Never split a clause governed by a leading conditional ("If X, A and B").
+    if _LEADING_CONDITIONAL_RE.search(clause):
+        return _parse_single_clause(clause, columns, clause_idx, source, next_id)
+
+    sub_clauses = _split_compound_clause(clause)
+    if len(sub_clauses) > 1:
+        reqs: list[ExtractedRequirement] = []
+        forbidden_pairs: list[tuple[str, str]] = []
+        allow_neg_global = False
+        allow_neg_cols: set[str] = set()
+        no_upper_global = False
+        no_upper_cols: set[str] = set()
+        no_lower_global = False
+        no_lower_cols: set[str] = set()
+        opt_blank_global = False
+        opt_blank_cols: set[str] = set()
+        no_val_cols: set[str] = set()
+        no_val_fmts: set[ValidityFormatEnum] = set()
+        unit_map: dict[str, tuple[str, str]] = {}
+        any_parsed = False
+        for sub in sub_clauses:
+            s_reqs, s_fp, s_an, s_nu, s_nl, s_ob, s_nv, s_units = _parse_single_clause(
+                sub, columns, clause_idx, source, next_id
+            )
+            if s_reqs and all(r.kind != "uncovered_clause" for r in s_reqs):
+                any_parsed = True
+            reqs.extend(s_reqs)
+            forbidden_pairs.extend(s_fp)
+            allow_neg_global = allow_neg_global or s_an[0]
+            allow_neg_cols.update(s_an[1])
+            no_upper_global = no_upper_global or s_nu[0]
+            no_upper_cols.update(s_nu[1])
+            no_lower_global = no_lower_global or s_nl[0]
+            no_lower_cols.update(s_nl[1])
+            opt_blank_global = opt_blank_global or s_ob[0]
+            opt_blank_cols.update(s_ob[1])
+            no_val_cols.update(s_nv[0])
+            no_val_fmts.update(s_nv[1])
+            unit_map.update(s_units)
+        if any_parsed:
+            return (
+                reqs,
+                forbidden_pairs,
+                (allow_neg_global, allow_neg_cols),
+                (no_upper_global, no_upper_cols),
+                (no_lower_global, no_lower_cols),
+                (opt_blank_global, opt_blank_cols),
+                (no_val_cols, no_val_fmts),
+                unit_map,
+            )
+
+    return _parse_single_clause(clause, columns, clause_idx, source, next_id)
+
+
+_COMPOUND_SEP_RE = re.compile(r"(?:,\s*(?:and|but|while|whereas)\s+|\s+(?:and|but|while|whereas)\s+)", re.I)
+_CLAUSE_PREDICATE_RE = re.compile(
+    r"\b(?:positive|non[- ]?negative|negative|signed|numeric|boolean|email|datetime|timestamp|unique|inclusive|"
+    r"between|valid|non[- ]?empty|blank|empty|null|missing|optional|validate|verify|check|enforce|"
+    r"must|should|shall|may|can|do\s+not|don't|never|skip|omit|ignore|avoid|exclude|"
+    r"if|when|whenever|unless|provided\s+that|no\s+(?:approved|fixed|upper|lower|allowed)|"
+    r"on\s+or\s+after|on\s+or\s+before|at\s+least|at\s+most|in\s+\[)\b|[<>=!≤≥≠]",
+    re.I,
+)
+_RIGHT_CLAUSE_STRONG_VERB_RE = re.compile(
+    r"\b(?:must|should|shall|may|can|cannot|can't|do\s+not|don't|never|skip|omit|ignore|avoid|exclude|"
+    r"validate|verify|check|enforce|if|when|whenever|unless|provided\s+that|is\s+in|are\s+in|uses?|"
+    r"no\s+(?:approved|fixed|upper|lower|allowed))\b|[<>=!≤≥≠]",
+    re.I,
+)
+_BETWEEN_TAIL_RE = re.compile(r"\bbetween\s+[-+]?\d+(?:\.\d+)?$", re.I)
+_LEADING_VERB_PREFIX_RE = re.compile(
+    r"^\s*(?:validate|verify|check|ensure(?:\s+valid)?|"
+    r"(?:do\s+not|don't|never|skip|omit|ignore|avoid|exclude)\s+(?:validat(?:e|ing)|verify(?:ing)?|check(?:ing)?|enforc(?:e|ing)|requir(?:e|ing)))\b",
+    re.I,
+)
+
+
+def _right_chunk_is_standalone(right_chunk: str, *, left_has_leading_verb: bool) -> bool:
+    stripped = right_chunk.strip()
+    words = stripped.split()
+    if len(words) < 2:
+        return False
+    # Never treat "at most 5" or "not zero" or bare adjective phrases as standalone
+    if re.match(r"^(?:at\s+(?:least|most)|not\s+\w+|or\s+|and\s+|[-+]?\d)", stripped, re.I):
+        return False
+    if left_has_leading_verb:
+        return bool(_RIGHT_CLAUSE_STRONG_VERB_RE.search(stripped))
+    if _RIGHT_CLAUSE_STRONG_VERB_RE.search(stripped):
+        return True
+    # Allow compact verbless second clause like "total cycle time non-negative"
+    if _CLAUSE_PREDICATE_RE.search(stripped) and not _CLAUSE_PREDICATE_RE.match(words[0]):
+        return True
+    return False
 
 
 def _split_compound_clause(clause: str) -> list[str]:
-    # Never split "validate X and Y", "between A and B", "at least A and at most B",
-    # "on or after", "must be A, B, or C" lists, or "X and Y must each be non-negative".
-    low = clause.lower().strip()
-    if _VALIDATE_PREFIX_RE.match(clause.strip()):
+    stripped = clause.strip()
+    if _LEADING_CONDITIONAL_RE.search(stripped):
         return [clause]
-    if any(kw in low for kw in ("between ", "at least", "at most", "must each be", "are each", " or ", ", ")):
+    for pat in _FORBIDDEN_COMP_PATTERNS:
+        if pat.search(stripped):
+            return [clause]
+    matches = list(_COMPOUND_SEP_RE.finditer(stripped))
+    if not matches:
         return [clause]
-    if not re.search(r"\s+and\s+", clause, re.I):
+
+    split_points: list[tuple[int, int]] = []
+    segment_start = 0
+    for idx, m in enumerate(matches):
+        left = stripped[segment_start : m.start()].strip()
+        next_end = matches[idx + 1].start() if (idx + 1) < len(matches) else len(stripped)
+        right = stripped[m.end() : next_end].strip()
+        if not left or not right:
+            continue
+        if _BETWEEN_TAIL_RE.search(left):
+            continue
+        if not _CLAUSE_PREDICATE_RE.search(left):
+            continue
+        left_leading_verb = bool(_LEADING_VERB_PREFIX_RE.match(left))
+        if _right_chunk_is_standalone(right, left_has_leading_verb=left_leading_verb):
+            split_points.append((m.start(), m.end()))
+            segment_start = m.end()
+
+    if not split_points:
         return [clause]
-    # Split only when the second part itself looks like a standalone constraint
-    parts = [p.strip() for p in re.split(r"\s+and\s+", clause, flags=re.I) if p.strip()]
-    if len(parts) < 2:
-        return [clause]
-    constraint_hint = re.compile(
-        r"\b(?:positive|non[- ]?negative|numeric|boolean|email|datetime|timestamp|date|unique|inclusive|between|valid|non[- ]?empty)\b|[<>=!≤≥≠]",
-        re.I,
-    )
-    if all(constraint_hint.search(p) for p in parts):
-        return parts
-    return [clause]
+
+    parts: list[str] = []
+    pos = 0
+    for s_start, s_end in split_points:
+        part = stripped[pos:s_start].strip()
+        if part:
+            parts.append(part)
+        pos = s_end
+    tail = stripped[pos:].strip()
+    if tail:
+        parts.append(tail)
+    return parts if len(parts) > 1 else [clause]
 
 
 def _parse_atomic_clause(
@@ -1476,41 +2034,42 @@ def _parse_atomic_clause(
             return _ret()
 
     # Allowed values list: "Status must be completed, pending, shipped or cancelled"
-    for pat in _ALLOWED_LIST_PATTERNS:
-        m_al = pat.match(stripped)
-        if m_al:
-            values = _split_allowed_values(m_al.group(2))
-            if values is None:
-                continue
-            col_m = match_column_reference(m_al.group(1), columns)
-            if col_m.status == "matched" and col_m.column:
-                reqs.append(
-                    ExtractedRequirement(
-                        req_id=next_id(),
-                        kind="accuracy_list",
-                        source=source,
-                        clause_index=clause_idx,
-                        executable=True,
-                        summary=f"'{col_m.column}' must be one of {len(values)} explicit value(s).",
-                        column=col_m.column,
-                        allowed_values=tuple(values),
+    if not _NEGATED_LIST_GUARD_RE.search(stripped):
+        for pat in _ALLOWED_LIST_PATTERNS:
+            m_al = pat.match(stripped)
+            if m_al:
+                values = _split_allowed_values(m_al.group(2))
+                if values is None:
+                    continue
+                col_m = match_column_reference(m_al.group(1), columns)
+                if col_m.status == "matched" and col_m.column:
+                    reqs.append(
+                        ExtractedRequirement(
+                            req_id=next_id(),
+                            kind="accuracy_list",
+                            source=source,
+                            clause_index=clause_idx,
+                            executable=True,
+                            summary=f"'{col_m.column}' must be one of {len(values)} explicit value(s).",
+                            column=col_m.column,
+                            allowed_values=tuple(values),
+                        )
                     )
-                )
-                return _ret()
-            if col_m.status == "ambiguous":
-                reqs.append(
-                    ExtractedRequirement(
-                        req_id=next_id(),
-                        kind="ambiguous",
-                        source=source,
-                        clause_index=clause_idx,
-                        executable=False,
-                        summary=f"Ambiguous column for allowed values: {stripped[:160]}",
-                        ambiguous_candidates=col_m.candidates,
-                        detail_code="ambiguous_column",
+                    return _ret()
+                if col_m.status == "ambiguous":
+                    reqs.append(
+                        ExtractedRequirement(
+                            req_id=next_id(),
+                            kind="ambiguous",
+                            source=source,
+                            clause_index=clause_idx,
+                            executable=False,
+                            summary=f"Ambiguous column for allowed values: {stripped[:160]}",
+                            ambiguous_candidates=col_m.candidates,
+                            detail_code="ambiguous_column",
+                        )
                     )
-                )
-                return _ret()
+                    return _ret()
 
     # Negations
     m_nneg = _MUST_NOT_BE_NEGATIVE_RE.match(stripped)
@@ -1670,67 +2229,123 @@ def _detect_internal_contradictions(
     no_lower_global: bool,
     no_lower_cols: set[str],
     forbidden_pairs: set[tuple[str, str]],
-) -> tuple[str, ...]:
+    no_val_cols: set[str],
+    no_val_fmts: set[ValidityFormatEnum],
+) -> tuple[tuple[str, ...], frozenset[str]]:
     issues: list[str] = []
+    conflicting_ids: set[str] = set()
 
-    # Sign conflicts
+    # Sign, bound, forbidden-pair, and negated-validation conflicts
     for r in reqs:
-        if r.kind == "validity" and r.column and r.expected_format in (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative):
-            if allow_neg_global or r.column in allow_neg_cols:
-                issues.append(f"contradiction_sign:{r.column}")
+        if r.kind == "validity" and r.column:
+            if r.column in no_val_cols or (r.expected_format is not None and r.expected_format in no_val_fmts):
+                issues.append(f"contradiction_negated_validation:{r.column}")
+                conflicting_ids.add(r.req_id)
+            if r.expected_format in (ValidityFormatEnum.positive, ValidityFormatEnum.non_negative):
+                if allow_neg_global or r.column in allow_neg_cols:
+                    issues.append(f"contradiction_sign:{r.column}")
+                    conflicting_ids.add(r.req_id)
         if r.kind == "accuracy_range" and r.column:
             if r.min_val is not None and r.min_val >= 0 and (allow_neg_global or r.column in allow_neg_cols):
                 issues.append(f"contradiction_sign:{r.column}")
+                conflicting_ids.add(r.req_id)
             if r.max_val is not None and (no_upper_global or r.column in no_upper_cols):
                 issues.append(f"contradiction_no_upper:{r.column}")
+                conflicting_ids.add(r.req_id)
             if r.min_val is not None and (no_lower_global or r.column in no_lower_cols):
                 issues.append(f"contradiction_no_lower:{r.column}")
+                conflicting_ids.add(r.req_id)
         if r.kind == "consistency" and r.left_col and r.right_col:
             if _pair_key(r.left_col, r.right_col) in forbidden_pairs:
                 issues.append(f"contradiction_forbidden_pair:{r.left_col}:{r.right_col}")
+                conflicting_ids.add(r.req_id)
 
-    # Disjoint ranges on same column
-    ranges_by_col: dict[str, list[tuple[float | None, float | None]]] = {}
+    # Disjoint numeric ranges and sign-vs-bound conflicts on the same column
+    ranges_by_col: dict[str, list[ExtractedRequirement]] = {}
+    sign_val_by_col: dict[str, list[ExtractedRequirement]] = {}
     for r in reqs:
         if r.kind == "accuracy_range" and r.column:
-            ranges_by_col.setdefault(r.column, []).append((r.min_val, r.max_val))
-    for col, bounds in ranges_by_col.items():
-        if len(bounds) < 2:
-            continue
-        lows = [lo for lo, _ in bounds if lo is not None]
-        highs = [hi for _, hi in bounds if hi is not None]
-        if lows and highs and max(lows) > min(highs):
-            issues.append(f"contradiction_disjoint_range:{col}")
+            ranges_by_col.setdefault(r.column, []).append(r)
+        elif r.kind == "validity" and r.column and r.expected_format in (
+            ValidityFormatEnum.positive,
+            ValidityFormatEnum.non_negative,
+        ):
+            sign_val_by_col.setdefault(r.column, []).append(r)
+
+    for col in sorted(set(ranges_by_col) | set(sign_val_by_col)):
+        col_ranges = ranges_by_col.get(col, [])
+        col_signs = sign_val_by_col.get(col, [])
+
+        # Range-to-range disjointness
+        disjoint_ranges = False
+        if len(col_ranges) >= 2:
+            lows = [r.min_val for r in col_ranges if r.min_val is not None]
+            highs = [r.max_val for r in col_ranges if r.max_val is not None]
+            if lows and highs and max(lows) > min(highs):
+                disjoint_ranges = True
+                issues.append(f"contradiction_disjoint_range:{col}")
+                for r in col_ranges:
+                    conflicting_ids.add(r.req_id)
+
+        # Sign validity vs numeric range bound conflict
+        for vr in col_signs:
+            for rr in col_ranges:
+                if rr.max_val is None:
+                    continue
+                if vr.expected_format == ValidityFormatEnum.positive and rr.max_val <= 0:
+                    issues.append(f"contradiction_sign_range:{col}")
+                    conflicting_ids.add(vr.req_id)
+                    conflicting_ids.add(rr.req_id)
+                    if disjoint_ranges:
+                        for other_r in col_ranges:
+                            conflicting_ids.add(other_r.req_id)
+                elif vr.expected_format == ValidityFormatEnum.non_negative and rr.max_val < 0:
+                    issues.append(f"contradiction_sign_range:{col}")
+                    conflicting_ids.add(vr.req_id)
+                    conflicting_ids.add(rr.req_id)
+                    if disjoint_ranges:
+                        for other_r in col_ranges:
+                            conflicting_ids.add(other_r.req_id)
 
     # Contradictory allowed lists on same column
-    lists_by_col: dict[str, list[frozenset[str]]] = {}
+    lists_by_col: dict[str, list[tuple[ExtractedRequirement, frozenset[str]]]] = {}
     for r in reqs:
         if r.kind == "accuracy_list" and r.column and r.allowed_values:
-            lists_by_col.setdefault(r.column, []).append(frozenset(v.strip().lower() for v in r.allowed_values))
-    for col, sets in lists_by_col.items():
-        if len(sets) >= 2 and any(s != sets[0] for s in sets[1:]):
+            lists_by_col.setdefault(r.column, []).append(
+                (r, frozenset(v.strip().lower() for v in r.allowed_values))
+            )
+    for col, entries in lists_by_col.items():
+        if len(entries) >= 2 and any(s != entries[0][1] for _, s in entries[1:]):
             issues.append(f"contradiction_conflicting_lists:{col}")
+            for r, _ in entries:
+                conflicting_ids.add(r.req_id)
 
-    # Contradictory consistency operators on same canonical pair
-    comps_by_pair: dict[tuple[str, str], list[ComparisonOperatorEnum]] = {}
+    # Contradictory consistency operators on same canonical pair (2-way & 3-way via {lt, eq, gt})
+    comps_by_pair: dict[tuple[str, str], list[tuple[ExtractedRequirement, ComparisonOperatorEnum]]] = {}
     for r in reqs:
         if r.kind == "consistency" and r.left_col and r.right_col and r.operator:
             if r.left_col < r.right_col:
-                comps_by_pair.setdefault((r.left_col, r.right_col), []).append(r.operator)
+                comps_by_pair.setdefault((r.left_col, r.right_col), []).append((r, r.operator))
             else:
-                comps_by_pair.setdefault((r.right_col, r.left_col), []).append(_INVERSE_OP[r.operator])
-    for pair, ops in comps_by_pair.items():
-        for i, op1 in enumerate(ops):
-            for op2 in ops[i + 1 :]:
-                if (op1, op2) in _CONTRADICTORY_OP_PAIRS or (op2, op1) in _CONTRADICTORY_OP_PAIRS:
-                    issues.append(f"contradiction_comparison:{pair[0]}:{pair[1]}")
+                comps_by_pair.setdefault((r.right_col, r.left_col), []).append((r, _INVERSE_OP[r.operator]))
+    for pair, entries in comps_by_pair.items():
+        if len(entries) < 2:
+            continue
+        feasible = frozenset({"lt", "eq", "gt"})
+        for _, op in entries:
+            feasible = feasible & _OP_RELATION_SETS[op]
+        if not feasible:
+            issues.append(f"contradiction_comparison:{pair[0]}:{pair[1]}")
+            for r, _ in entries:
+                conflicting_ids.add(r.req_id)
 
     # Contradictory requirement already marked
     for r in reqs:
         if r.kind == "contradiction":
             issues.append(f"contradiction_clause:{r.detail_code or r.req_id}")
+            conflicting_ids.add(r.req_id)
 
-    return tuple(dict.fromkeys(issues))
+    return tuple(dict.fromkeys(issues)), frozenset(conflicting_ids)
 
 
 def extract_requirements(
@@ -1758,6 +2373,24 @@ def extract_requirements(
     no_lower_cols: set[str] = set()
     opt_blank_global = False
     opt_blank_cols: set[str] = set()
+    no_val_cols: set[str] = set()
+    no_val_fmts: set[ValidityFormatEnum] = set()
+    col_units: dict[str, tuple[str, str]] = {}
+    conflicting_unit_cols: set[str] = set()
+
+    for col in columns:
+        name = col["name"]
+        header_unit = extract_column_unit(name)
+        if header_unit is not None:
+            col_units[name] = header_unit
+
+    def _merge_units(new_units: dict[str, tuple[str, str]]) -> None:
+        for col_name, unit in new_units.items():
+            existing = col_units.get(col_name)
+            if existing is not None and existing != unit:
+                conflicting_unit_cols.add(col_name)
+            else:
+                col_units[col_name] = unit
 
     # 1. Built-ins directly from questionnaire fields
     pk = questionnaire.primary_key_column
@@ -1791,11 +2424,12 @@ def extract_requirements(
             )
         )
 
-    # 2. Purpose clauses (extract explicit rules only; do not treat descriptive text as uncovered)
+    # 2. Purpose clauses (extract explicit rules, exceptions, conditionals, negations, units)
     if questionnaire.business_purpose:
         for idx, clause in enumerate(_split_clauses(questionnaire.business_purpose), start=1):
-            c_reqs, c_fp, c_an, c_nu, c_nl, c_ob = _parse_clause(clause, columns, idx, "purpose", next_id)
-            # Keep only executable rules, exceptions, or contradictions from purpose
+            c_reqs, c_fp, c_an, c_nu, c_nl, c_ob, c_nv, c_units = _parse_clause(
+                clause, columns, idx, "purpose", next_id
+            )
             for r in c_reqs:
                 if r.kind not in ("uncovered_clause",):
                     reqs.append(r)
@@ -1808,11 +2442,16 @@ def extract_requirements(
             no_lower_cols.update(c_nl[1])
             opt_blank_global = opt_blank_global or c_ob[0]
             opt_blank_cols.update(c_ob[1])
+            no_val_cols.update(c_nv[0])
+            no_val_fmts.update(c_nv[1])
+            _merge_units(c_units)
 
     # 3. Critical rules notes (surface EVERY clause including uncovered ones!)
     if questionnaire.critical_rules_notes:
         for idx, clause in enumerate(_split_clauses(questionnaire.critical_rules_notes), start=1):
-            c_reqs, c_fp, c_an, c_nu, c_nl, c_ob = _parse_clause(clause, columns, idx, "notes", next_id)
+            c_reqs, c_fp, c_an, c_nu, c_nl, c_ob, c_nv, c_units = _parse_clause(
+                clause, columns, idx, "notes", next_id
+            )
             reqs.extend(c_reqs)
             forbidden_pairs.update(c_fp)
             allow_neg_global = allow_neg_global or c_an[0]
@@ -1823,8 +2462,11 @@ def extract_requirements(
             no_lower_cols.update(c_nl[1])
             opt_blank_global = opt_blank_global or c_ob[0]
             opt_blank_cols.update(c_ob[1])
+            no_val_cols.update(c_nv[0])
+            no_val_fmts.update(c_nv[1])
+            _merge_units(c_units)
 
-    contradictions = _detect_internal_contradictions(
+    contradictions, conflicting_req_ids = _detect_internal_contradictions(
         reqs,
         allow_neg_global,
         allow_neg_cols,
@@ -1833,7 +2475,13 @@ def extract_requirements(
         no_lower_global,
         no_lower_cols,
         forbidden_pairs,
+        no_val_cols,
+        no_val_fmts,
     )
+    for bad_col in sorted(conflicting_unit_cols):
+        contradictions = (*contradictions, f"contradiction_unit:{bad_col}")
+
+    unit_tuples = tuple(sorted((col, fam, canon) for col, (fam, canon) in col_units.items()))
 
     return RequirementReport(
         requirements=tuple(reqs),
@@ -1846,5 +2494,10 @@ def extract_requirements(
         no_lower_bound_columns=frozenset(no_lower_cols),
         optional_blank_columns=frozenset(opt_blank_cols),
         has_optional_blank_global=opt_blank_global,
-        contradictions=contradictions,
+        contradictions=tuple(dict.fromkeys(contradictions)),
+        conflicting_req_ids=conflicting_req_ids,
+        no_validate_columns=frozenset(no_val_cols),
+        no_validate_formats=frozenset(no_val_fmts),
+        column_units=unit_tuples,
+        conflicting_unit_columns=frozenset(conflicting_unit_cols),
     )
