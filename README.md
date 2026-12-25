@@ -24,7 +24,7 @@
 
 **DataQ** (`v2.0.0`) is a local-first web application for auditing tabular datasets across six enterprise data quality dimensions: **Completeness**, **Uniqueness**, **Validity**, **Timeliness**, **Consistency**, and **Accuracy**.
 
-Instead of letting an external language model compute scores or inspect raw records, DataQ separates **blueprint planning** from **deterministic scoring**. You inspect the worksheet locally, answer five business-context questions, optionally ask Gemini or Groq for a typed validation blueprint (or run completely offline with the local baseline), adjust weights and rules, and let auditable Python math evaluate every row. When issues are found, you can select fixes interactively to build, re-score, and download a clean copy without altering the original file.
+DataQ profiles your table locally. Choose the local baseline, [Offline AI with Ollama](docs/v3_ollama_demo.md), or a cloud planner such as Gemini or Groq. Review the suggested rules and weights before Python scores the data. You can then apply selected fixes, compare scores and download a cleaned copy while preserving the original.
 
 | 📁 Input | 🎯 Context & Plan | 🧮 Deterministic Score | 🧹 Clean & Export |
 |:---:|:---:|:---:|:---:|
@@ -42,10 +42,10 @@ Instead of letting an external language model compute scores or inspect raw reco
 
 ## 🚀 Features
 
-- **Local evidence and reuse.** Inspect statistics, missing values and outlier candidates. Author checks in Rule Studio or reuse a versioned template locally. Open History for trends and offline PDF, HTML and XLSX reports. See the [v2 verification log](docs/v2_progress.md) for limitations.
+- **Local evidence and reuse.** Inspect statistics, missing values and outlier candidates. Author checks in Rule Studio or reuse a versioned template locally. Open History for trends and offline PDF, HTML and XLSX reports.
 
-- 📂 **Local Profiling (seven formats):** Handles UTF-8/Latin-1 fallbacks, files up to **50 MiB** (with a 512 MiB workbook expansion guard), multi-sheet Excel selection, a searchable/expandable column profile ledger (tested on 194-column tables), and a collapsed-by-default 10-row preview.
-- 🧽 **Real-World Export Hardening:** Treats Unicode non-breaking spaces (`\xa0`) and blank sentinel tokens (`N/A`, `na`, `null`, `-`) consistently as missing values, guards numeric identifiers from epoch-date misparsing, and emits non-blocking header-shift warnings on shifted SAP/MIS exports.
+- 📂 **Local Profiling (seven formats):** Handles UTF-8/Latin-1 fallbacks, files up to **50 MiB** (with a 512 MiB workbook expansion guard), multi-sheet Excel selection, a searchable/expandable column profile ledger, and a collapsed-by-default 10-row preview.
+- 🧽 **Real-World Export Hardening:** Treats Unicode non-breaking spaces (`\xa0`) and blank sentinel tokens (`N/A`, `na`, `null`, `-`) consistently as missing values, guards numeric identifiers from epoch-date misparsing, and emits non-blocking header-shift warnings on shifted spreadsheet exports.
 - 🧭 **Progressive 4-Step Wizard:** Guides analysts from **Upload & Profile** → **Dataset Context** (compulsory domain/purpose gating + optional key/date/freshness questions + custom `"Other"` domain prompt guardrail) → **Blueprint Review** → **Quality Dashboard**.
 - 🤖 **Local Baseline + Privacy-Safe Cloud Planning:** Works 100% offline using deterministic local checks, or uses **Google Gemini (`gemini-4-hydrogen`)** with automatic **Groq (`openai/gpt-oss-120b`)** strict-JSON fallback—automatically reverting to local planning if sensitive column headers are detected.
 - 🎛️ **Human-in-the-Loop Blueprint Review:** Shows the planner origin (`Planned by Gemini`, `Planned by Groq`, or `Planned on this computer`), lets analysts edit weights with one-click **Normalize weights**, and toggles validity, consistency, and accuracy rules before scoring.
@@ -121,15 +121,16 @@ py -3.11 -m pip install -r requirements.txt
 No API keys are required to run DataQ in **Local baseline** mode. To enable optional cloud planning, copy `.env.example` to `.env` and fill in your credentials locally (never commit `.env`):
 
 ```dotenv
-GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_API_KEY=
 GEMINI_MODEL=gemini-4-hydrogen
 GEMINI_THINKING_LEVEL=MEDIUM
 
-GROQ_API_KEY=your_groq_api_key_here
+GROQ_API_KEY=
 GROQ_MODEL=openai/gpt-oss-120b
 
 LLM_TIMEOUT_SECONDS=45
 GROQ_TEMPERATURE=0.0
+OFFLINE_AI_ENABLED=false
 
 APP_ENV=development
 DATABASE_URL=sqlite:///./data_quality.db
@@ -205,6 +206,8 @@ All automated verification suites run against isolated temporary SQLite database
 # Backend verification and regression/cleaning tests
 py -3.11 backend/verify_backend.py
 py -3.11 -m unittest backend.test_release backend.test_cleaning
+py -3.11 -m unittest discover -s backend -t . -p "test_v2_*.py"
+py -3.11 -m unittest discover -s backend -t . -p "test_ollama*.py"
 
 # Frontend unit tests & production build
 cd frontend
@@ -215,7 +218,7 @@ npm run build
 npm run test:e2e
 ```
 
-A public checkout runs the bundled synthetic fixtures. Tests that require the local internship workbook skip when it is absent.
+A public checkout runs the bundled synthetic fixtures. Tests that require an optional external workbook skip when it is absent.
 
 ---
 
@@ -223,6 +226,7 @@ A public checkout runs the bundled synthetic fixtures. Tests that require the lo
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `OFFLINE_AI_ENABLED` | `false` | Offer the [pinned local Ollama planner](docs/v3_ollama_demo.md) without cloud fallback |
 | `GEMINI_API_KEY` | `""` | Google GenAI key for primary blueprint planning (`gemini-4-hydrogen`) |
 | `GEMINI_MODEL` | `gemini-4-hydrogen` | Primary Gemini model ID |
 | `GEMINI_THINKING_LEVEL` | `MEDIUM` | Gemini 4 reasoning level (`LOW`, `MEDIUM`, `HIGH`, `XHIGH`) |
@@ -234,7 +238,7 @@ A public checkout runs the bundled synthetic fixtures. Tests that require the lo
 | `UPLOAD_DIR` | `./backend/uploads` | Local upload storage path (`backend.demo` uses `./backend/uploads/demo`) |
 | `MAX_UPLOAD_MB` | `50` | Maximum allowed file size (`1–50` MiB) |
 
-Defaults are defined in [backend/config.py](backend/config.py). Sensitive column names or questionnaire patterns automatically route requests to the local baseline instead of calling cloud APIs.
+Defaults are defined in [backend/config.py](backend/config.py). Sensitive headers or answers prevent cloud planning. An explicit Offline AI request stops on a failed safety check and never switches planners automatically.
 
 ---
 
@@ -282,7 +286,7 @@ DataQ/
 ├── datasets/
 │   ├── demo_orders.csv        # Fictional clean control dataset for API examples & tests
 │   └── README.md              # Notes on bundled examples & optional external benchmarks
-├── docs/                      # Architecture, API contract, scoring logic, ADRs, E2E report & handover
+├── docs/                      # Architecture, API contract, scoring logic, decisions, operations and local AI
 ├── DESIGN.md                  # Redline design system & YAML token contract
 ├── PRODUCT.md                 # Product scope, capabilities & privacy constraints
 ├── Start Demo.cmd             # One-click Windows demo launcher
@@ -302,7 +306,7 @@ DataQ/
 | Approved run configurations, local edits, scores & issue diagnostics | Context questionnaire fields (domain, purpose, key/date hints, rule notes) |
 
 - Preview rows are only displayed locally in the browser (collapsed by default) and are never written to the LLM prompt.
-- Uploaded files and quality reports persist locally in SQLite until removed cleanly with the [retention utility](docs/handover.md#retention) (`py -3.11 -m backend.retention --dataset-id <UUID> --delete`).
+- Uploads stay in local file storage. Run evidence stays in SQLite until removed cleanly with the [retention utility](docs/handover.md#retention) (`py -3.11 -m backend.retention --dataset-id <UUID> --delete`).
 
 ---
 
@@ -336,14 +340,12 @@ DataQ/
 
 - [Project Map & Reading Order](docs/00_context_index.md)
 - [Requirements](docs/requirements.md) · [Architecture](docs/architecture.md) · [API Contract](docs/api_contract.md) · [Scoring Logic](docs/scoring_logic.md)
-- [Architectural Decision Records (`ADR-001`–`ADR-021`)](docs/decisions.md)
-- [Release E2E Test Report](docs/e2e_test_report.md) · [Handover & Operations](docs/handover.md)
+- [Architectural Decision Records (`ADR-001`–`ADR-025`)](docs/decisions.md)
+- [Local Ollama setup and review](docs/v3_ollama_demo.md) · [Operations and recovery](docs/handover.md)
 
 ---
 
 ## 👤 Maintainer
-
-**Digvijay Singh Shekhawat**
 
 [![GitHub](https://img.shields.io/badge/GitHub-@ShekhawaTTiku-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/ShekhawaTTiku)
 

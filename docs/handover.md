@@ -1,12 +1,12 @@
 # Handover and operations
 
-Back up the matching SQLite store and uploads together while the service is stopped. Keep demo and standard stores separate. Saved template defaults, including notes, survive source removal. Report exports use snapshots while cleaned downloads still require the upload. See [v2 progress](v2_progress.md).
+Back up the matching SQLite store and uploads together while the service is stopped. Keep demo and standard stores separate. Saved template defaults, including notes, survive source removal. Report exports use snapshots while cleaned downloads still require the upload.
 
 ## Before a demonstration
 
 1. Keep the workspace on a trusted Windows machine. A release copy needs the system Python 3.11 launcher and installed requirements. Use the [setup guide](../README.md).
 2. Build the frontend and start it from the repository root with `py -3.11 -m backend.demo`. If the browser does not open, visit [the local application](http://127.0.0.1:8000). Keep the console open while presenting.
-3. Try **Sales orders** with local planning and `order_id` to demonstrate [cleaning](../README.md#built-in-demo-examples--cleaning-walkthrough). For a clean control, use **Product inventory** with `sku`. It scores 100 under the local plan. If the private workbook is available and approved for the audience, switch to Power Connection for the main example.
+3. Try **Sales orders** with local planning and `order_id` to demonstrate [cleaning](../README.md#built-in-demo-examples--cleaning-walkthrough). For a clean control, use **Product inventory** with `sku`. It scores 100 under the local plan.
 4. Keep previews collapsed. Do not open the configuration file, developer tools, upload storage or the SQLite database on a shared screen.
 5. Press Ctrl+C in the console after the demonstration. The server closes. History remains on disk.
 
@@ -53,10 +53,10 @@ Inspect the byte size and linked counts. **Deletion is permanent.** With the ser
 | Cleaning would leave no populated data | Clear some row filters. Consider dropping an incomplete optional column after reviewing how much useful data it contains. |
 | Dates appear inconsistent | Check timezone, precision, source locale and freshness selection. A date without a time can compare as midnight. |
 | Large workbook is slow | Wait for profiling to finish. Export the relevant sheet to CSV if the workbook is memory intensive. |
-| An earlier report is needed | Use the saved dataset and run IDs with the [GET endpoint](api_contract.md). The UI has no history browser. |
+| An earlier report is needed | Use the saved dataset and run IDs with the [GET endpoint](api_contract.md). You can also reopen the run in **History**. |
 
 ## Distribution
 
 The GitHub checkout contains the source and synthetic examples. Install the dependencies and build the interface as described in the [README](../README.md#4-build-the-frontend-interface). Use the built-in examples for public demonstrations.
 
-The original MVP v1 ZIP includes the source, locked frontend dependencies manifest, prebuilt DataQ interface with two built-in examples, example configuration, two standalone demonstration CSVs and handover materials. It excludes keys, local databases, upload directories, raw workbook data, Kaggle downloads, package caches and installed dependencies. This file was produced for local handover. The public checkout includes aggregate evaluation results and schema examples. Check the data owner's sharing rules before distributing any internship evidence.
+Keep local settings, backups, uploaded files and generated evidence out of distribution packages. For local AI planning, see the [Ollama guide](v3_ollama_demo.md).

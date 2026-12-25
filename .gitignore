@@ -34,6 +34,40 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Private acceptance and benchmark inputs
-datasets/Data Sample.xlsx
-datasets/hourly-energy-consumption-v3.zip
+# Private workspace, local plans and historical reports
+/.orchestrator/
+/.local-backups/
+/v3doc/
+/docs/benchmark_results.json
+/docs/v2_progress.md
+/docs/v2_implementation_plan.md
+/docs/e2e_test_report.md
+/docs/v3_offline_ai_setup.md
+/docs/v3_ollama_1[bcd].md
+
+# Local evaluation data and generated exports
+/datasets/*
+!/datasets/README.md
+!/datasets/demo_orders.csv
+/inventory_report.*
+/playwright-report/
+/test-results/
+*.log
+*.bak
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.env
+.envrc
+.npmrc
+credentials.json
+service-account*.json
+.venv/
+*.env.local
+*.env.production
+*.env.development
+*.credentials
+*.secret
+secrets.json

@@ -58,11 +58,11 @@ The server profiles the retained table again. It reuses the approved weights, en
 
 ## Worked example
 
-Power Connection has 302 populated cells out of 390. With a local historical plan and `Receipt No` as key, completeness is 77.44, uniqueness 100 and validity 100. Timeliness, consistency and accuracy are N/A. The active assigned weights of 25, 20 and 25 total 70. Their effective weights are 35.72%, 28.57% and 35.71% after rounding.
+For a synthetic order table with 80 populated cells out of 100, a unique `order_id` and no validity failures, the three evaluated scores are 80, 100 and 100. Timeliness, consistency and accuracy are N/A. The active assigned weights of 25, 20 and 25 total 70. Their effective weights are 35.72%, 28.57% and 35.71% after rounding.
 
 ```text
-(77.44 × 35.72 + 100 × 28.57 + 100 × 35.71) / 100 = 91.941568
-Displayed score = 91.94
+(80 × 35.72 + 100 × 28.57 + 100 × 35.71) / 100 = 92.856
+Displayed score = 92.86
 ```
 
 A plan can receive an Excellent badge while important fields are blank. Review evidence and coverage before making a decision.

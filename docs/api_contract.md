@@ -112,7 +112,7 @@ HTTP errors contain a `detail` string or validation list. Avoid logging entire v
 
 ## Local v2 operations
 
-Let D be /api/datasets/{dataset_id} and R be D/runs/{run_id}. The [wire contract and statistical definitions](v2_implementation_plan.md#5-api-rule-approval-and-privacy) describe the response fields. Scoring stays at 1.0.1. Upload and sheet selection add profile_id, schema_hash, reader and analytics_available. Send expected_profile_id when selecting or planning. Cleaned XLS becomes XLSX and new non-workbook formats become CSV.
+Let D be /api/datasets/{dataset_id} and R be D/runs/{run_id}. See the running server’s `/docs` for request and response schemas and [scoring logic](scoring_logic.md) for the statistical definitions. Scoring stays at 1.0.1. Upload and sheet selection add profile_id, schema_hash, reader and analytics_available. Send expected_profile_id when selecting or planning. Cleaned XLS becomes XLSX and new non-workbook formats become CSV.
 
 | Route | Input and result |
 |---|---|
@@ -177,4 +177,4 @@ $run = Invoke-RestMethod -Uri "$root/score" -Method Post -ContentType "applicati
 Invoke-RestMethod -Uri "$root/runs/$($run.run_id)/report?format=html" -OutFile "inventory_report.html"
 ```
 
-See [docs/v3_ollama_demo.md](v3_ollama_demo.md) for reproduction steps, failure recovery, recorded live observations, and open verification gaps.
+See [Offline AI with Ollama](v3_ollama_demo.md) for setup, review and failure recovery.

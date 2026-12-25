@@ -53,6 +53,8 @@ The browser sees up to ten preview rows after a local upload. The stored profile
 
 ### Planning and review
 
+The [Offline AI planner](v3_ollama_demo.md) requires a server opt-in and an explicit choice in the UI. FastAPI verifies the local model identity and uses a bounded summary of the selected profile. A failed request stops planning. The analyst can change rules and preview them without another model call. The server validates a fingerprint of the current review before saving a score. History and report downloads use saved evidence and do not require Ollama.
+
 - The abstract `LLMProvider` interface defines a typed blueprint generator. Gemini uses Google Gen AI with `gemini-4-hydrogen`, JSON schema output and the configured thinking level. No sampling settings or thinking budget are supplied.
 - Groq uses `openai/gpt-oss-120b`. Its schema builder resolves references, lists every key as required and forbids additional properties for each object. Groq has no client retries and a 4,096-token completion budget. Each provider has a configurable timeout. The entire chain may take longer than a single timeout.
 - Rules must reference current columns. The filter rejects self-comparisons, empty ranges, reversed bounds and empty lists, removes exact duplicate suggestions and limits cloud plans to twelve checks. Proposals still require business review. The local plan covers numeric, date, Boolean and email formats. Business notes do not generate local comparison or accuracy rules.

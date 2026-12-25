@@ -10,9 +10,8 @@ The [v2 smoke tests](../backend/test_v2_smoke.py) generate synthetic CSV inputs 
   - `frontend/src/inventory.csv` — 12 fictional products with distinct SKUs and no missing values.
   Both follow the exact same local upload and scoring path as a file uploaded from disk.
 
-## Optional external inputs (excluded from clean distribution)
+## Local evaluation files
 
-Automated backend and browser tests run fully offline against the synthetic fixtures above. Optional workbook and scale-benchmark scripts (`backend.validate_mvp` and `backend.benchmark`) skip or look for local files placed in this directory:
+Use only authorized local inputs for optional workbook checks and benchmarks. Keep all private files outside Git. This directory ignores additional files by default. The sample CSV above and this guide are the only public files here.
 
-- `Data Sample.xlsx` — optional private multi-sheet evaluation workbook (SHA-256 `1a9749518415351ae5d80130359ea4a8c18ee6d52c48dd8d3bc0e936266eb0de`).
-- `hourly-energy-consumption-v3.zip` — optional Kaggle Hourly Energy Consumption v3 archive (SHA-256 `76636b1d976287a0fb1f0076a1be7767e053944c7080f3b8ad145d494c81bdea`) for running `py -3.11 -m backend.benchmark` from the project root.
+The optional scripts [validate_mvp](../backend/validate_mvp.py) and [benchmark](../backend/benchmark.py) describe the file formats and validation checks. Keep generated reports local and review their contents before sharing.

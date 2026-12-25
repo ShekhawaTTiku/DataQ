@@ -39,7 +39,7 @@
 ## ADR-014 — Reduce cloud inputs and retain a local baseline
 - **Date** 2026-12-12
 - **Status** Accepted. Supersedes the cloud bounds allowance in ADR-002.
-- **Context** The Power Connection sheet treats Phone No as numeric. Minimum and maximum values can disclose real contact details, even when no preview is included. Shifted headers make name-based exclusions unreliable.
+- **Context** Minimum and maximum values of numeric identifiers may reveal contact details. Header names alone cannot reliably identify sensitive fields.
 - **Decision** Construct both SDK payloads from explicit field allowlists without extrema. Keep bounds on the machine. Use the baseline if the analyst opts out or if a header or answer matches a common sensitive pattern. Never expose SDK exception text.
 - **Consequences** Analysts must supply business bounds explicitly. Free text remains user-controlled and the pattern check is not a general anonymizer. Private datasets with sensitive headers or context require the local option.
 
@@ -53,7 +53,7 @@
 ## ADR-016 — Preserve identifiers and make date tests repeatable
 - **Date** 2026-12-12
 - **Status** Accepted. Refines ADR-008.
-- **Context** Pandas 3 could infer a fiscal code as year 1 on Complaint Req and overflow converting to nanoseconds. Truncated ages also admitted records older than 24 hours.
+- **Context** Ambiguous fiscal codes can overflow date conversion. Truncated ages can also admit records older than the intended freshness window.
 - **Decision** Read CSV fields as text and preserve native Excel types. Require complete date hints for strings, use UTC and a common supported year range. Compare timestamps to inclusive elapsed windows and count nonblank malformed dates as failures. Preserve the existing 80% per-side consistency threshold and all-cell completeness. Freeze the sample verification clock.
 - **Consequences** Leading zero text keys remain distinct. Date-only fields represent midnight UTC. Optional blanks count in coverage, so analysts should review their business meaning separately.
 
@@ -140,7 +140,7 @@
 ## ADR-011: Interactive Sheet Selector vs. Auto-Merging Multi-Sheet Workbooks
 - **Date:** 2026-12-11
 - **Status:** Accepted
-- **Context:** Enterprise Excel workbooks like `datasets/Data Sample.xlsx` contain multiple heterogeneous sheets (9 distinct SAP exports, operational trackers, and master tables with different schemas from 12 to 194 columns) rather than homogeneous monthly splits of one table.
+- **Context:** A workbook may contain unrelated tables with different schemas and business purposes. Combining them would change the meaning of the results.
 - **Decision:** Keep `.xlsx` upload defaulting to the first non-empty worksheet, return `available_sheets` metadata (`name`, `row_count`, `col_count`, `is_empty`), expose an interactive **Workbook Sheet Selector** backed by `POST /api/datasets/{dataset_id}/select-sheet` when `available_sheets.length > 1`, persist `selected_sheet` + `available_sheets_json` in SQLite (with idempotent `PRAGMA table_info` + `ALTER TABLE` startup migration), and reset downstream wizard steps (`2–4`) whenever a sheet is switched.
 - **Rationale:** Auto-merging unrelated sheets produces meaningless sparse tables and mixes distinct business contexts, whereas interactive sheet selection lets analysts inspect and score any worksheet cleanly while preserving single-sheet simplicity.
 - **Consequences:** `scoring.py` and `main.py` always load `dataset.selected_sheet` from SQLite; existing `data_quality.db` files migrate cleanly without deletion.
@@ -148,18 +148,18 @@
 ## ADR-012: Unicode `\xa0` Missing-Value Normalization & Non-Blocking Header-Shift Detection
 - **Date:** 2026-12-11
 - **Status:** Accepted
-- **Context:** Live inspection of `Data Sample.xlsx` revealed two real-world anomalies: (1) `Water Connection` remark/hold columns store `'\xa0'` (non-breaking space) in blank cells, and (2) SAP/MIS sheets (`ZMM_PRPO_DATA`, `CEPC`, `ACDOCA`, `Complaint Req`, `Dept Master`, `Zone Master`) include a sequential `1..N` row-index column under the first header alongside a trailing `Unnamed_*` column, shifting headers by 1 position.
+- **Context:** Spreadsheet exports may use non-breaking spaces in empty cells or include an extra index column that shifts the headers.
 - **Decision:** (1) Normalize Unicode whitespace (`\u00a0`, `\u200b`, `\ufeff`, `\u3000`, etc.) across `profiler.py`, `scoring.py`, and `UploadStep.tsx` preview display so blank `\xa0` cells count as missing/null; (2) emit a non-blocking plain-English warning in `warnings` when a sheet has trailing `Unnamed_*` column(s) AND a non-index-named first column containing `1..N` sequential integers, without silently mutating user column headers.
 - **Rationale:** Silently shifting headers would break user trust and cause unexpected column mismatches during demos; surfacing a clear warning informs reviewers while keeping deterministic profiling faithful to the file.
-- **Consequences:** Blank `\xa0` remark columns report `100.0%` missing accurately, and shifted SAP exports warn users cleanly without false positives on `Sl No.` sheets (`Water Connection`).
+- **Consequences:** Whitespace-only cells count as missing. A structural warning prompts the analyst to verify column alignment.
 
 ## ADR-013: Two-Tier Playwright E2E Strategy & Groq Token Budget Hardening
 - **Date:** 2026-12-11
 - **Status:** Accepted
-- **Context:** Running real Gemini/Groq API calls across all 9 sheets sequentially risks API rate limits and takes several minutes, while pure mock testing misses live LLM schema behavior. During live Playwright testing on `Power Connection` (39 columns), Groq's reasoning model hit a `max_completion_tokens` truncation error when Gemini returned a transient `503`.
-- **Decision:** (1) Split Playwright E2E coverage into **Suite A** (all 9 sheets tested live against FastAPI `/upload`, `/select-sheet`, `/score` using a DB-backed `/blueprint` route helper), **Suite B** (unmocked live AI + deterministic scoring on `Power Connection`, `Water Connection`, and `Observations`), and **Suite C** (UX, stepper locks, scroll reset, error recovery, and `1440x900`/`1280x720` screenshots); (2) set `max_completion_tokens=4096` in `GroqProvider.generate()` and limit `SYSTEM_PROMPT` to at most 12 concise rules.
+- **Context:** Repeated cloud tests consume quota. Wide schemas can exceed model output limits.
+- **Decision:** Separate deterministic multi-sheet coverage, opt-in provider checks and browser interaction tests. Bound model output and limit the size of proposed rule sets.
 - **Rationale:** Verifies every sheet deterministically while proving live AI blueprint planning and fixing real-world wide-schema token truncation in Groq fallback.
-- **Consequences:** `npm run test:e2e` validates the compiled Single-Command Demo app (`uvicorn backend.main:app` on `:8000`) end-to-end with zero console/page/HTTP errors.
+- **Consequences:** The Playwright harness uses disposable storage and a dedicated loopback server. Live provider tests require explicit opt-in.
 
 ## ADR-022 — Canonical input and cleaned formats
 
