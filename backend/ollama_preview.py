@@ -36,14 +36,27 @@ PreviewStatus = Literal["evaluated", "zero_eligible", "unavailable"]
 ComparisonMode = Literal["datetime", "numeric", "text"]
 
 __all__ = [
+    "ConsistencyPairEvidence",
     "EXTREME_IMPACT_THRESHOLD_PCT",
+    "PAIR_PARSE_THRESHOLD",
     "DimensionAvailability",
     "PreviewSummary",
     "RulePreview",
     "compute_dimension_availability",
+    "count_consistency_pair_evidence",
     "preview_rule",
     "preview_suggested_rules",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ConsistencyPairEvidence:
+    """Exact tie and parse-failure breakdown on eligible non-missing pairs."""
+
+    mode: ComparisonMode
+    eligible_pairs: int
+    tie_count: int
+    parse_failure_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +179,69 @@ def _preview_validity(
     return _build_preview(rule.id, "validity_checks", checked, checked - passed, is_implicit_auto=is_implicit_auto)
 
 
+def _prepare_consistency_pairs(
+    df: pd.DataFrame,
+    left_col: str,
+    right_col: str,
+) -> tuple[ComparisonMode, pd.Series, pd.Series, pd.Series, int, int, int] | None:
+    """Parse eligible non-missing column pairs using exact scorer precedence and 80% threshold."""
+    if left_col not in df.columns or right_col not in df.columns or left_col == right_col:
+        return None
+    left_raw = df[left_col]
+    right_raw = df[right_col]
+    pair_mask = (~is_missing_series(left_raw)) & (~is_missing_series(right_raw))
+    if not pair_mask.any():
+        return None
+
+    left_pair = left_raw[pair_mask]
+    right_pair = right_raw[pair_mask]
+    n_pairs = int(len(left_pair))
+
+    left_dt = parse_datetime_series(left_pair)
+    right_dt = parse_datetime_series(right_pair)
+    if (left_dt.notna().sum() / n_pairs) >= PAIR_PARSE_THRESHOLD and (
+        right_dt.notna().sum() / n_pairs
+    ) >= PAIR_PARSE_THRESHOLD:
+        valid_pair = left_dt.notna() & right_dt.notna()
+        parse_fail = int((~valid_pair).sum())
+        ties = int((left_dt[valid_pair] == right_dt[valid_pair]).sum()) if valid_pair.any() else 0
+        return ("datetime", left_dt, right_dt, valid_pair, n_pairs, ties, parse_fail)
+
+    left_num = parse_numeric_series(left_pair)
+    right_num = parse_numeric_series(right_pair)
+    if (left_num.notna().sum() / n_pairs) >= PAIR_PARSE_THRESHOLD and (
+        right_num.notna().sum() / n_pairs
+    ) >= PAIR_PARSE_THRESHOLD:
+        valid_pair = left_num.notna() & right_num.notna()
+        parse_fail = int((~valid_pair).sum())
+        ties = int((left_num[valid_pair] == right_num[valid_pair]).sum()) if valid_pair.any() else 0
+        return ("numeric", left_num, right_num, valid_pair, n_pairs, ties, parse_fail)
+
+    left_txt = strip_unicode_ws_series(left_pair)
+    right_txt = strip_unicode_ws_series(right_pair)
+    valid_pair = pd.Series(True, index=left_pair.index)
+    ties = int((left_txt == right_txt).sum())
+    return ("text", left_txt, right_txt, valid_pair, n_pairs, ties, 0)
+
+
+def count_consistency_pair_evidence(
+    df: pd.DataFrame,
+    left_col: str,
+    right_col: str,
+) -> ConsistencyPairEvidence | None:
+    """Return exact mode, eligible pair count, tie count, and parse-failure count."""
+    prepared = _prepare_consistency_pairs(df, left_col, right_col)
+    if prepared is None:
+        return None
+    mode, _left, _right, _valid, n_pairs, ties, parse_fail = prepared
+    return ConsistencyPairEvidence(
+        mode=mode,
+        eligible_pairs=n_pairs,
+        tie_count=ties,
+        parse_failure_count=parse_fail,
+    )
+
+
 def _preview_consistency(
     df: pd.DataFrame,
     rule: ConsistencyRule,
@@ -195,44 +271,18 @@ def _preview_consistency(
             all_failed=False,
             unavailable_reason="self_comparison",
         )
-    left_raw = df[rule.left_col]
-    right_raw = df[rule.right_col]
-    pair_mask = (~is_missing_series(left_raw)) & (~is_missing_series(right_raw))
-    if not pair_mask.any():
+    prepared = _prepare_consistency_pairs(df, rule.left_col, rule.right_col)
+    if prepared is None:
         return _build_preview(rule.id, "consistency_rules", 0, 0)
 
-    left_pair = left_raw[pair_mask]
-    right_pair = right_raw[pair_mask]
-    n_pairs = int(len(left_pair))
+    mode, left_vals, right_vals, valid_pair, n_pairs, _ties, _parse_fail = prepared
     op_fn = OPS_MAP[rule.operator]
-
-    left_dt = parse_datetime_series(left_pair)
-    right_dt = parse_datetime_series(right_pair)
-    if (left_dt.notna().sum() / n_pairs) >= PAIR_PARSE_THRESHOLD and (
-        right_dt.notna().sum() / n_pairs
-    ) >= PAIR_PARSE_THRESHOLD:
-        valid_pair = left_dt.notna() & right_dt.notna()
-        passed_mask = pd.Series(False, index=left_pair.index)
-        if valid_pair.any():
-            passed_mask.loc[valid_pair] = op_fn(left_dt[valid_pair], right_dt[valid_pair])
-        mode: ComparisonMode = "datetime"
+    if mode == "text":
+        passed_mask = op_fn(left_vals, right_vals)
     else:
-        left_num = parse_numeric_series(left_pair)
-        right_num = parse_numeric_series(right_pair)
-        if (left_num.notna().sum() / n_pairs) >= PAIR_PARSE_THRESHOLD and (
-            right_num.notna().sum() / n_pairs
-        ) >= PAIR_PARSE_THRESHOLD:
-            valid_pair = left_num.notna() & right_num.notna()
-            passed_mask = pd.Series(False, index=left_pair.index)
-            if valid_pair.any():
-                passed_mask.loc[valid_pair] = op_fn(left_num[valid_pair], right_num[valid_pair])
-            mode = "numeric"
-        else:
-            passed_mask = op_fn(
-                strip_unicode_ws_series(left_pair),
-                strip_unicode_ws_series(right_pair),
-            )
-            mode = "text"
+        passed_mask = pd.Series(False, index=left_vals.index)
+        if valid_pair.any():
+            passed_mask.loc[valid_pair] = op_fn(left_vals[valid_pair], right_vals[valid_pair])
 
     is_ordering = rule.operator.value in ("<", "<=", ">", ">=")
     left_type = col_types.get(rule.left_col, "text")

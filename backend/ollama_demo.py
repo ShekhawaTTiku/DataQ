@@ -24,6 +24,7 @@ from backend import analytics as analytics_mod
 from backend.database import Blueprint, BlueprintDetails
 from backend.llm_service import build_prompt_payload, requires_local_planning
 from backend.ollama_planner import (
+    AttemptDiagnostics,
     AttemptRecord,
     OfflinePlanDraft,
     OfflinePlanError,
@@ -40,6 +41,7 @@ from backend.ollama_provider import (
     SEED,
     TEMPERATURE,
 )
+from backend.ollama_review_quality import OfflineSelectionError, complete_and_explain_draft
 from backend.ollama_verification import (
     CorrectionRecord,
     CoverageItem,
@@ -739,7 +741,37 @@ def run_offline_planning(
             "model_changed",
             "The returned local model identity or settings did not match the pinned qwen3.5:4b-q4_K_M configuration.",
         )
-    return draft
+
+    try:
+        completed = complete_and_explain_draft(
+            df,
+            profile,
+            questionnaire,
+            draft,
+            reverify_fn=reverify_draft,
+            correction_cls=CorrectionRecord,
+            excluded_cls=ExcludedRule,
+            attempts_cls=AttemptDiagnostics,
+            draft_cls=OfflinePlanDraft,
+        )
+    except OfflineDemoError:
+        raise
+    except OfflineSelectionError as exc:
+        status_code, code, detail = _ERROR_MAP[exc.code]
+        raise OfflineDemoError(status_code, code, detail) from None
+    except MemoryError:
+        raise OfflineDemoError(
+            503,
+            "service_failure",
+            "Local Ollama could not complete this request. Check the local Ollama service and retry, or choose the local baseline.",
+        ) from None
+    except Exception:
+        raise OfflineDemoError(
+            503,
+            "service_failure",
+            "Local Offline AI planning could not complete safely. Retry or choose the local baseline.",
+        ) from None
+    return completed
 
 
 def _validate_settings_exact(settings: dict[str, Any]) -> bool:
@@ -1274,7 +1306,6 @@ def build_review_from_meta(
 ) -> tuple[OfflineReview, VerificationResult]:
     """Re-verify the exact analyst selection without model calls, writes, or final scoring."""
     verify_source_binding(meta, source_binding)
-    ver = reverify_draft(df, profile, questionnaire, current_rules, current_weights)
     provenance: OfflineProvenance = meta["provenance"]
     attempts: OfflineAttemptSummary = meta["attempts"]
     initial_draft: OfflineInitialDraft = meta["initial_draft"]
@@ -1282,6 +1313,22 @@ def build_review_from_meta(
     initial_weight_report: OfflineWeightReport | None = meta["initial_weight_report"]
     excluded_rules: list[OfflineExcludedRule] = meta["excluded_rules"]
     omitted_rules: list[OfflineExcludedRule] = meta["omitted_rules"]
+    ver = reverify_draft(
+        df,
+        profile,
+        questionnaire,
+        current_rules,
+        current_weights,
+        omitted_rules=[
+            ExcludedRule(
+                rule_group=o.rule_group,
+                reason_code=o.reason_code,
+                message=o.message,
+                signature_label=o.signature_label,
+            )
+            for o in omitted_rules
+        ],
+    )
 
     resolved_validity = list(ver.resolved_validity_checks)
     fingerprint = compute_review_fingerprint(

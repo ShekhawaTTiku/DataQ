@@ -153,10 +153,11 @@ describe("OfflineReviewPanel", () => {
     expect(screen.getByText(OFFLINE_MODEL_DIGEST)).toBeVisible();
     expect(screen.getAllByText(/draft_rejected/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/offline-1d-correction-v1/)).toBeVisible();
-    // Initial raw proposed weights stay separate from analyst configured weights.
+    // Initial raw proposed weights stay separate (in pt) from analyst configured weights (in %).
     const rawTerm = screen.getByText(/Initial raw proposed weights/);
-    expect(rawTerm.parentElement).toHaveTextContent("completeness 30.00%");
-    expect(rawTerm.parentElement).toHaveTextContent("consistency 10.00%");
+    expect(rawTerm.parentElement).toHaveTextContent("completeness 30.00 pt");
+    expect(rawTerm.parentElement).toHaveTextContent("consistency 10.00 pt");
+    expect(rawTerm.parentElement).not.toHaveTextContent("30.00%");
     const curTerm = screen.getByText("Current configured weights (analyst choice)");
     expect(curTerm.parentElement).toHaveTextContent("completeness 33.33%");
     expect(curTerm.parentElement).toHaveTextContent("consistency 0.00%");
@@ -169,6 +170,13 @@ describe("OfflineReviewPanel", () => {
     expect(screen.getByText(/Unintended text ordering/)).toBeVisible();
     expect(screen.getByText(/consistency:stock<=reorder/)).toBeVisible();
     expect(screen.getByText(/validity:extra:numeric/)).toBeVisible();
+
+    // Distinct initial vs current unavailable shares (points vs % of raw total)
+    const initUnavail = screen.getByText("Initial unavailable share (original draft)");
+    expect(initUnavail.parentElement).toHaveTextContent("consistency 10.00 pt");
+    expect(initUnavail.parentElement).toHaveTextContent("10.00 pt removed (10.00% of raw total)");
+    const curUnavail = screen.getByText("Current unavailable share (fresh preview)");
+    expect(curUnavail.parentElement).toHaveTextContent("0.00 pt removed (0.00% of raw total)");
 
     await user.click(screen.getByText(/Requirement coverage \(1\)/));
     expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeVisible();
@@ -296,7 +304,15 @@ describe("OfflineReviewPanel", () => {
     expect(screen.getByLabelText(/I have reviewed/i)).toBeDisabled();
 
     const unusable = fixtureReview({
-      weight_report: { ...review.weight_report, is_usable: false, normalized_weights: null },
+      weight_report: {
+        ...review.weight_report,
+        raw_total: 100,
+        na_raw_weight: 100,
+        na_weight_share_pct: 100,
+        usable_weight_sum: 0,
+        is_usable: false,
+        normalized_weights: null,
+      },
     });
     rerender(
       <OfflineReviewPanel
@@ -315,7 +331,86 @@ describe("OfflineReviewPanel", () => {
         onSwitchBaseline={vi.fn()}
       />
     );
-    expect(screen.getByText(/No usable weight remains/i)).toBeVisible();
+    expect(screen.getByText(/No usable weight remains\./i)).toBeVisible();
+    expect(screen.getByText("Current unavailable share (fresh preview)").parentElement).toHaveTextContent(/cannot redistribute/i);
     expect(screen.getByLabelText(/I have reviewed/i)).toBeDisabled();
+  });
+
+  it("distinguishes missing historical initial weight report from zero, explains 0/0, and labels DataQ-derived checks and direction warnings", () => {
+    const base = fixtureReview();
+    const review = fixtureReview({
+      initial_weight_report: null,
+      initial_corrections: [
+        {
+          action: "derived_technical_check",
+          code: "derived_technical_check",
+          message: "Added DataQ-derived numeric check.",
+          rule_id: "val_2",
+          dimension: "validity",
+        },
+      ],
+      excluded_rules: [
+        {
+          rule_group: "consistency_rules",
+          reason_code: "unrequested_consistency",
+          message: "Excluded consistency:b<=a. Direction warning: Checked 'b <= a': 0/6 pass, 6/6 fail; opposite 'b >= a': 6/6 pass, 0/6 fail.",
+          signature_label: "consistency:b<=a",
+        },
+      ],
+      unresolved_issues: [
+        {
+          code: "suspect_comparison_direction",
+          severity: "warning",
+          message: "Direction warning: Checked 'a <= b': 0/6 pass, 6/6 fail; opposite 'a >= b': 6/6 pass, 0/6 fail.",
+          req_id: null,
+          column: "a",
+        },
+        {
+          code: "technical_coverage_gap",
+          severity: "warning",
+          message: "Missing effective technical format checks for 1 eligible column(s): flag (boolean, missing).",
+          req_id: null,
+          column: null,
+        },
+      ],
+      executable_covered_count: 0,
+      executable_total_count: 0,
+      weight_report: {
+        ...base.weight_report,
+        raw_total: 0,
+        na_raw_weight: 0,
+        na_weight_share_pct: null,
+        usable_weight_sum: 0,
+        is_usable: false,
+        normalized_weights: null,
+      },
+    });
+    render(
+      <OfflineReviewPanel
+        initialReview={review}
+        activeReview={review}
+        currentWeights={review.current_weights}
+        currentRules={review.current_rules}
+        isPreviewing={false}
+        isSumValid
+        studioDirty={false}
+        previewError={null}
+        confirmed={false}
+        busy={false}
+        onConfirmChange={vi.fn()}
+        onPreview={vi.fn()}
+        onSwitchBaseline={vi.fn()}
+      />
+    );
+    const initUnavail = screen.getByText("Initial unavailable share (original draft)");
+    expect(initUnavail.parentElement).toHaveTextContent(/not recorded for this historical draft/i);
+    expect(initUnavail.parentElement).not.toHaveTextContent("0.00 pt removed");
+    const curUnavail = screen.getByText("Current unavailable share (fresh preview)");
+    expect(curUnavail.parentElement).toHaveTextContent("N/A — 0 raw total");
+    expect(screen.getByText(/0\/0 does not mean complete dataset or technical coverage/i)).toBeVisible();
+    expect(screen.getByText("DataQ-derived", { exact: true })).toBeVisible();
+    expect(screen.getAllByText(/Model-proposed/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Comparison direction warning/i)).toBeVisible();
+    expect(screen.getByText("[Direction warning]")).toBeVisible();
   });
 });

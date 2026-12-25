@@ -9,7 +9,7 @@ and never rescues invalid output with an empty plan.
 
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Sequence
 import math
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -29,6 +29,21 @@ from backend.ollama_requirements import (
     detect_unit_conflict,
     extract_requirements,
 )
+from backend.ollama_review_quality import (
+    DIMENSION_KEYS,
+    MAX_SUGGESTED_RULES,
+    WEIGHT_SUM_TOLERANCE,
+    are_types_incompatible_for_consistency as _are_types_incompatible_for_consistency,
+    build_review_diagnostics,
+    canonical_consistency as _canonical_consistency,
+    canonical_sig as _canonical_sig,
+    diagnose_comparison_direction,
+    has_type_conflict_for_validity as _has_type_conflict_for_validity,
+    is_validity_opted_out as _is_validity_opted_out,
+    pair_key as _pair_key,
+    rule_label as _rule_label,
+    stable_rule_id as _stable_rule_id,
+)
 from backend.schemas import (
     AccuracyRule,
     AccuracyRuleLLM,
@@ -46,26 +61,6 @@ from backend.schemas import (
     ValidityRuleLLM,
 )
 from backend.scoring import resolve_validity_checks
-
-MAX_SUGGESTED_RULES = 12
-WEIGHT_SUM_TOLERANCE = 1e-6
-DIMENSION_KEYS = (
-    "completeness",
-    "uniqueness",
-    "validity",
-    "timeliness",
-    "consistency",
-    "accuracy",
-)
-
-_INVERSE_OP: dict[ComparisonOperatorEnum, ComparisonOperatorEnum] = {
-    ComparisonOperatorEnum.lt: ComparisonOperatorEnum.gt,
-    ComparisonOperatorEnum.gt: ComparisonOperatorEnum.lt,
-    ComparisonOperatorEnum.le: ComparisonOperatorEnum.ge,
-    ComparisonOperatorEnum.ge: ComparisonOperatorEnum.le,
-    ComparisonOperatorEnum.eq: ComparisonOperatorEnum.eq,
-    ComparisonOperatorEnum.ne: ComparisonOperatorEnum.ne,
-}
 
 _CONTRADICTORY_OP_PAIRS = frozenset(
     {
@@ -186,51 +181,6 @@ class VerificationResult:
     retryable_repair_codes: tuple[str, ...] = ()
 
 
-def _pair_key(a: str, b: str) -> tuple[str, str]:
-    return (a, b) if a < b else (b, a)
-
-
-def _canonical_consistency(left: str, op: ComparisonOperatorEnum, right: str) -> tuple[str, str, str]:
-    if left < right:
-        return (left, op.value, right)
-    return (right, _INVERSE_OP[op].value, left)
-
-
-def _canonical_sig(
-    group: str,
-    rule: ValidityRuleLLM | ConsistencyRuleLLM | AccuracyRuleLLM | ValidityRule | ConsistencyRule | AccuracyRule,
-) -> tuple[Any, ...]:
-    if group == "validity_checks":
-        assert isinstance(rule, ValidityRuleLLM)
-        return (group, rule.column, rule.expected_format.value)
-    if group == "consistency_rules":
-        assert isinstance(rule, ConsistencyRuleLLM)
-        return (group, *_canonical_consistency(rule.left_col, rule.operator, rule.right_col))
-    assert isinstance(rule, AccuracyRuleLLM)
-    if rule.rule_type == AccuracyRuleTypeEnum.range:
-        lo = float(rule.min_val) if rule.min_val is not None else None
-        hi = float(rule.max_val) if rule.max_val is not None else None
-        return (group, rule.column, "range", lo, hi, ())
-    norm_list = tuple(sorted(v.strip().lower() for v in (rule.allowed_values or [])))
-    return (group, rule.column, "allowed_values", None, None, norm_list)
-
-
-def _stable_rule_id(group: str, sig: tuple[Any, ...]) -> str:
-    prefix = {"validity_checks": "val", "consistency_rules": "con", "accuracy_rules": "acc"}[group]
-    digest = hashlib.sha256(repr(sig).encode("utf-8", errors="strict")).hexdigest()[:8]
-    return f"{prefix}_{digest}"
-
-
-def _rule_label(group: str, rule: Any) -> str:
-    if group == "validity_checks":
-        return f"validity:{rule.column}:{rule.expected_format.value}"
-    if group == "consistency_rules":
-        return f"consistency:{rule.left_col}{rule.operator.value}{rule.right_col}"
-    if rule.rule_type == AccuracyRuleTypeEnum.range:
-        return f"range:{rule.column}:[{rule.min_val},{rule.max_val}]"
-    return f"allowed_values:{rule.column}({len(rule.allowed_values or [])})"
-
-
 def _matches_requirement_validity(req: ExtractedRequirement, rule: ValidityRule) -> bool:
     if req.kind != "validity" or rule.column != req.column or req.expected_format is None:
         return False
@@ -283,29 +233,6 @@ def _matches_requirement_list(req: ExtractedRequirement, rule: AccuracyRule | Ac
     return req_set == rule_set
 
 
-def _has_type_conflict_for_validity(inferred_type: str, fmt: ValidityFormatEnum) -> bool:
-    if fmt in (ValidityFormatEnum.numeric, ValidityFormatEnum.positive, ValidityFormatEnum.non_negative):
-        return inferred_type in ("datetime", "boolean")
-    if fmt == ValidityFormatEnum.datetime:
-        return inferred_type in ("numeric", "boolean")
-    if fmt == ValidityFormatEnum.boolean:
-        return inferred_type in ("datetime",)
-    if fmt == ValidityFormatEnum.email:
-        return inferred_type in ("numeric", "datetime", "boolean")
-    return False
-
-
-def _are_types_incompatible_for_consistency(left_type: str, right_type: str) -> bool:
-    pair = frozenset((left_type, right_type))
-    if pair in (
-        frozenset(("numeric", "datetime")),
-        frozenset(("numeric", "boolean")),
-        frozenset(("datetime", "boolean")),
-    ):
-        return True
-    return False
-
-
 def _ranges_disjoint(
     r1_min: float | None,
     r1_max: float | None,
@@ -346,14 +273,14 @@ def _evaluate_weights(
             CorrectionRecord(
                 action="flagged_weight",
                 code="weights_zero_total",
-                message="Raw proposed weights sum to 0; cannot normalize without inventing priorities.",
+                message="Raw proposed weights sum to 0 pt; cannot normalize without inventing priorities.",
             )
         )
         issues.append(
             UnresolvedIssue(
                 code="weights_zero_total",
                 severity="error",
-                message="Proposed weights sum to 0. Provide usable weights or choose the local baseline.",
+                message="Proposed weights sum to 0 pt. Provide usable weights or choose the local baseline.",
             )
         )
         repair_codes.append("weights_zero_total")
@@ -362,7 +289,7 @@ def _evaluate_weights(
             CorrectionRecord(
                 action="flagged_weight",
                 code="weights_not_100",
-                message=f"Raw proposed weights totaled {round(raw_total, 4)} instead of 100.",
+                message=f"Raw proposed weights totaled {round(raw_total, 4)} pt instead of 100 pt.",
             )
         )
 
@@ -374,7 +301,7 @@ def _evaluate_weights(
                         action="removed_unavailable_weight",
                         code="weights_on_unavailable",
                         dimension=dim,
-                        message=f"Removed {raw_map[dim]}% raw weight from unavailable dimension '{dim}'.",
+                        message=f"Removed {raw_map[dim]:.2f} pt raw weight from unavailable dimension '{dim}'.",
                     )
                 )
 
@@ -401,7 +328,7 @@ def _evaluate_weights(
                         action="normalized_weight",
                         code="weight_adjusted",
                         dimension=k,
-                        message=f"Weight for '{k}' adjusted from {raw_map[k]}% to {norm[k]}%.",
+                        message=f"Weight for '{k}' adjusted from {raw_map[k]:.2f} pt raw to {norm[k]:.2f}% normalized.",
                     )
                 )
     else:
@@ -433,7 +360,7 @@ def _evaluate_weights(
             fresh_msg = (
                 f"Active freshness SLA '{questionnaire.freshness.value}' on "
                 f"'{questionnaire.date_column}' lost its priority: raw timeliness weight "
-                f"{raw_map['timeliness']} rounded to 0.0 during normalization."
+                f"{raw_map['timeliness']} pt rounded to 0.0% during normalization."
             )
         issues.append(
             UnresolvedIssue(
@@ -838,12 +765,7 @@ def verify_blueprint(
             corrections.append(CorrectionRecord("deduplicated", "duplicate_rules", f"Collapsed duplicate rule {label}."))
             continue
         # Check explicit opt-out ("Do not validate ...") BEFORE any heuristic or rule authorization
-        if (
-            item.column in req_report.no_validate_columns
-            or item.column in req_report.no_validate_column_validity
-            or item.expected_format in req_report.no_validate_formats
-            or (item.column, item.expected_format) in req_report.no_validate_column_formats
-        ):
+        if _is_validity_opted_out(item.column, item.expected_format, req_report):
             excluded.append(
                 ExcludedRule(
                     "validity_checks",
@@ -1139,14 +1061,33 @@ def verify_blueprint(
 
         pair_reqs = con_reqs_by_pair.get(pair, [])
         if not pair_reqs:
+            dir_diag = diagnose_comparison_direction(
+                df,
+                probe_rule,
+                profile,
+                orig_preview=probe_prev,
+                req_report=req_report,
+            )
             excluded.append(
                 ExcludedRule(
                     "consistency_rules",
                     "unrequested_consistency",
-                    f"Excluded {label}: speculative cross-column comparison not authorized by requirements.",
+                    (
+                        f"Excluded {label}: speculative cross-column comparison not authorized by requirements. "
+                        f"{dir_diag.exclusion_counts_summary}"
+                    ),
                     label,
                 )
             )
+            if dir_diag.suspect_reversal and dir_diag.warning_message:
+                issues.append(
+                    UnresolvedIssue(
+                        code="suspect_comparison_direction",
+                        severity="warning",
+                        column=item.left_col,
+                        message=f"Excluded {label} (unrequested_consistency): {dir_diag.warning_message}",
+                    )
+                )
             corrections.append(CorrectionRecord("excluded", "unrequested_rule_removed", f"Removed speculative comparison {label}."))
             continue
 
@@ -1169,14 +1110,33 @@ def verify_blueprint(
                 )
             )
         else:
+            dir_diag = diagnose_comparison_direction(
+                df,
+                probe_rule,
+                profile,
+                orig_preview=probe_prev,
+                req_report=req_report,
+            )
             excluded.append(
                 ExcludedRule(
                     "consistency_rules",
                     "wrong_comparison_direction",
-                    f"Excluded {label}: operator/direction contradicts stated requirement.",
+                    (
+                        f"Excluded {label}: operator/direction contradicts stated requirement. "
+                        f"{dir_diag.exclusion_counts_summary}"
+                    ),
                     label,
                 )
             )
+            if dir_diag.suspect_reversal and dir_diag.warning_message:
+                issues.append(
+                    UnresolvedIssue(
+                        code="suspect_comparison_direction",
+                        severity="warning",
+                        column=item.left_col,
+                        message=f"Excluded {label} (wrong_comparison_direction): {dir_diag.warning_message}",
+                    )
+                )
             repair_codes.append("wrong_comparison_direction")
 
     # 3. Accuracy rules
@@ -1591,8 +1551,9 @@ def reverify_draft(
     raw_weights: DimensionWeights,
     *,
     requirements: RequirementReport | None = None,
+    omitted_rules: Sequence[ExcludedRule] = (),
 ) -> VerificationResult:
-    """Recompute preview, availability, weights, implicit displacement, and coverage for changed rule toggles."""
+    """Recompute preview, availability, weights, implicit displacement, coverage, and diagnostics for changed rule toggles."""
     req_report = requirements if requirements is not None else extract_requirements(profile, questionnaire)
     col_names = {c["name"] for c in profile.get("columns", [])}
 
@@ -1616,6 +1577,7 @@ def reverify_draft(
         col_names,
     )
 
+    preview_by_id = {p.rule_id: p for p in preview_summary.rule_previews}
     preview_issues: list[UnresolvedIssue] = []
     for p in preview_summary.rule_previews:
         if p.extreme_impact:
@@ -1635,7 +1597,43 @@ def reverify_draft(
                 )
             )
 
-    all_issues = tuple([*cov_issues, *wt_issues, *preview_issues])
+    for con_rule in suggested_rules.consistency_rules:
+        if not con_rule.enabled:
+            continue
+        dir_diag = diagnose_comparison_direction(
+            df,
+            con_rule,
+            profile,
+            orig_preview=preview_by_id.get(con_rule.id),
+            req_report=req_report,
+        )
+        if dir_diag.suspect_reversal and dir_diag.warning_message:
+            preview_issues.append(
+                UnresolvedIssue(
+                    code="suspect_comparison_direction",
+                    severity="warning",
+                    column=con_rule.left_col,
+                    message=dir_diag.warning_message,
+                )
+            )
+
+    diagnostic_issues = build_review_diagnostics(
+        df,
+        profile,
+        questionnaire,
+        req_report,
+        suggested_rules,
+        resolved_val,
+        preview_summary.rule_previews,
+        preview_summary.availability,
+        raw_weights,
+        exec_covered=exec_covered,
+        exec_total=exec_total,
+        omitted_rules=omitted_rules,
+        issue_cls=UnresolvedIssue,
+    )
+
+    all_issues = tuple([*cov_issues, *wt_issues, *preview_issues, *diagnostic_issues])
     all_repair_codes = tuple(dict.fromkeys([*wt_repair_codes, *cov_repair_codes]))
 
     return VerificationResult(

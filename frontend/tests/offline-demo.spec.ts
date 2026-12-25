@@ -101,6 +101,7 @@ test.describe("Offline AI workflow (hermetic)", () => {
     });
     page.on("response", (res) => {
       if (res.status() === 503 && res.url().includes("/blueprint?") && res.url().includes("mode=offline")) return;
+      if (res.status() === 503 && res.url().includes("/preview")) return;
       if (res.status() >= 400) unexpectedBadResponses.push(`${res.status()} ${res.url()}`);
     });
     const fp1 = "1".repeat(64);
@@ -124,7 +125,9 @@ test.describe("Offline AI workflow (hermetic)", () => {
       });
     });
 
-    const mockWeights = { completeness: 20, uniqueness: 20, validity: 30, consistency: 0, accuracy: 30, timeliness: 0 };
+    const initRawWeights = { completeness: 40, uniqueness: 30, validity: 25, consistency: 10, accuracy: 5, timeliness: 0 };
+    const initNormWeights = { completeness: 42.11, uniqueness: 31.58, validity: 26.31, consistency: 0, accuracy: 0, timeliness: 0 };
+    const mockWeights = initNormWeights;
     const mockRules = {
       validity_checks: [
         { id: "val_1", enabled: true, column: "price", expected_format: "positive", description: "<script>alert(1)</script>" },
@@ -132,92 +135,98 @@ test.describe("Offline AI workflow (hermetic)", () => {
       consistency_rules: [],
       accuracy_rules: [],
     };
-    const makeMockReview = (fp: string, weights = mockWeights) => ({
-      review_version: "offline-review-v1",
-      review_fingerprint: fp,
-      blueprint_id: "bp-hermetic",
-      profile_id: mockProfileId,
-      provenance: {
-        endpoint: "http://127.0.0.1:11434",
-        model_name: PINNED_MODEL,
-        model_digest: PINNED_DIGEST,
-        prompt_version: "offline-1c-v1",
-        correction_prompt_version: null,
-        catalogue_version: "rule-catalogue-v1",
-        evidence_version: "offline-evidence-v1",
-        settings: { num_ctx: 4096, num_predict: 1400, temperature: 0, seed: 42, keep_alive: "5m", stream: false, think: false },
-      },
-      attempts: {
-        first_attempt: {
-          attempt_number: 1,
-          status: "accepted",
-          elapsed_s: 0.4,
-          error_code: null,
-          error_reason: null,
-          prompt_eval_count: 500,
-          eval_count: 150,
-          done: true,
-          done_reason: "stop",
-          raw_weight_sum: 100,
-          usable_after_verification: true,
-          executable_covered_count: 1,
-          executable_total_count: 1,
-          repair_codes: [],
+    const makeMockReview = (fp: string, weights = mockWeights, isRefreshed = false) => {
+      const curRemoved = isRefreshed ? weights.consistency + weights.accuracy + weights.timeliness : 0;
+      const curUsable = 100 - curRemoved;
+      return {
+        review_version: "offline-review-v1",
+        review_fingerprint: fp,
+        blueprint_id: "bp-hermetic",
+        profile_id: mockProfileId,
+        provenance: {
+          endpoint: "http://127.0.0.1:11434",
+          model_name: PINNED_MODEL,
+          model_digest: PINNED_DIGEST,
+          prompt_version: "offline-1c-v1",
+          correction_prompt_version: null,
+          catalogue_version: "rule-catalogue-v1",
+          evidence_version: "offline-evidence-v1",
+          settings: { num_ctx: 4096, num_predict: 1400, temperature: 0, seed: 42, keep_alive: "5m", stream: false, think: false },
         },
-        second_attempt: null,
-        final_status: "accepted",
-        retry_count: 0,
-        used_attempt: 1,
-        total_elapsed_s: 0.4,
-        correction_codes_sent: [],
-      },
-      initial_draft: { suggested_rules: mockRules, weights: mockWeights, raw_weights: mockWeights },
-      initial_corrections: [],
-      initial_weight_report: {
-        raw_weights: mockWeights,
-        raw_total: 100,
-        raw_total_valid: true,
-        zero_total: false,
-        unavailable_dimensions: ["consistency", "accuracy", "timeliness"],
-        na_raw_weight: 30,
-        na_weight_share_pct: 30,
-        normalized_weights: { completeness: 28.57, uniqueness: 28.57, validity: 42.86, consistency: 0, accuracy: 0, timeliness: 0 },
-        usable_weight_sum: 70,
-        is_usable: true,
-        missing_freshness_priority: false,
-        timeliness_all_blank: false,
-        adjusted_dimensions: ["completeness", "uniqueness", "validity"],
-      },
-      current_weights: weights,
-      current_rules: mockRules,
-      current_corrections: [],
-      weight_report: {
-        raw_weights: weights,
-        raw_total: 100,
-        raw_total_valid: true,
-        zero_total: false,
-        unavailable_dimensions: ["consistency", "accuracy", "timeliness"],
-        na_raw_weight: weights.accuracy,
-        na_weight_share_pct: weights.accuracy,
-        normalized_weights: { completeness: 28.57, uniqueness: 28.57, validity: 42.86, consistency: 0, accuracy: 0, timeliness: 0 },
-        usable_weight_sum: 100 - weights.accuracy,
-        is_usable: true,
-        missing_freshness_priority: false,
-        timeliness_all_blank: false,
-        adjusted_dimensions: ["completeness", "uniqueness", "validity"],
-      },
-      resolved_validity_checks: mockRules.validity_checks,
-      implicit_validity_active: false,
-      displaced_implicit_checks: [{ column: "price", expected_format: "numeric" }],
-      coverage: [{ req_id: "req_1", kind: "validity", status: "covered_explicit", matched_rule_id: "val_1", note: "price positive" }],
-      previews: [{ rule_id: "val_1", rule_group: "validity_checks", status: "evaluated", checked: 12, failed: 0, failure_percent: 0, extreme_impact: false, all_failed: false, comparison_mode: null, unintended_text_ordering: false, is_implicit_auto: false, unavailable_reason: null }],
-      excluded_rules: [],
-      omitted_rules: [],
-      unresolved_issues: [],
-      repair_codes: [],
-      executable_covered_count: 1,
-      executable_total_count: 1,
-    });
+        attempts: {
+          first_attempt: {
+            attempt_number: 1,
+            status: "accepted",
+            elapsed_s: 0.4,
+            error_code: null,
+            error_reason: null,
+            prompt_eval_count: 500,
+            eval_count: 150,
+            done: true,
+            done_reason: "stop",
+            raw_weight_sum: 110,
+            usable_after_verification: true,
+            executable_covered_count: 1,
+            executable_total_count: 1,
+            repair_codes: [],
+          },
+          second_attempt: null,
+          final_status: "accepted",
+          retry_count: 0,
+          used_attempt: 1,
+          total_elapsed_s: 0.4,
+          correction_codes_sent: [],
+        },
+        initial_draft: { suggested_rules: mockRules, weights: initNormWeights, raw_weights: initRawWeights },
+        initial_corrections: [],
+        initial_weight_report: {
+          raw_weights: initRawWeights,
+          raw_total: 110,
+          raw_total_valid: false,
+          zero_total: false,
+          unavailable_dimensions: ["consistency", "accuracy", "timeliness"],
+          na_raw_weight: 15,
+          na_weight_share_pct: 13.6363636,
+          normalized_weights: initNormWeights,
+          usable_weight_sum: 95,
+          is_usable: true,
+          missing_freshness_priority: false,
+          timeliness_all_blank: false,
+          adjusted_dimensions: ["completeness", "uniqueness", "validity"],
+        },
+        current_weights: weights,
+        current_rules: mockRules,
+        current_corrections: [],
+        weight_report: {
+          raw_weights: weights,
+          raw_total: 100,
+          raw_total_valid: true,
+          zero_total: false,
+          unavailable_dimensions: ["consistency", "accuracy", "timeliness"],
+          na_raw_weight: curRemoved,
+          na_weight_share_pct: curRemoved,
+          normalized_weights: isRefreshed
+            ? { completeness: 35.71, uniqueness: 21.43, validity: 42.86, consistency: 0, accuracy: 0, timeliness: 0 }
+            : initNormWeights,
+          usable_weight_sum: curUsable,
+          is_usable: curUsable > 0,
+          missing_freshness_priority: false,
+          timeliness_all_blank: false,
+          adjusted_dimensions: isRefreshed ? ["completeness", "uniqueness", "validity"] : [],
+        },
+        resolved_validity_checks: mockRules.validity_checks,
+        implicit_validity_active: false,
+        displaced_implicit_checks: [{ column: "price", expected_format: "numeric" }],
+        coverage: [{ req_id: "req_1", kind: "validity", status: "covered_explicit", matched_rule_id: "val_1", note: "price positive" }],
+        previews: [{ rule_id: "val_1", rule_group: "validity_checks", status: "evaluated", checked: 12, failed: 0, failure_percent: 0, extreme_impact: false, all_failed: false, comparison_mode: null, unintended_text_ordering: false, is_implicit_auto: false, unavailable_reason: null }],
+        excluded_rules: [],
+        omitted_rules: [],
+        unresolved_issues: [],
+        repair_codes: [],
+        executable_covered_count: 1,
+        executable_total_count: 1,
+      };
+    };
 
     let blueprintAttempt = 0;
     await page.route("**/api/datasets/*/blueprint*", async (route) => {
@@ -257,12 +266,22 @@ test.describe("Offline AI workflow (hermetic)", () => {
       });
     });
 
+    let previewAttempt = 0;
     await page.route("**/api/datasets/*/blueprints/*/preview", async (route) => {
+      previewAttempt += 1;
+      if (previewAttempt === 1) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ code: "unavailable", detail: "Preview temporarily unavailable." }),
+        });
+        return;
+      }
       const body = route.request().postDataJSON();
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(makeMockReview(fp2, body.weights)),
+        body: JSON.stringify(makeMockReview(fp2, body.weights, true)),
       });
     });
 
@@ -362,6 +381,19 @@ test.describe("Offline AI workflow (hermetic)", () => {
     await page.getByRole("button", { name: "Retry offline AI" }).click();
     await expect(page.getByRole("heading", { name: "Offline AI scoring blueprint review" })).toBeVisible();
     await expect(page.getByText(PINNED_DIGEST)).toBeVisible();
+    // Distinct initial (110 pt raw, 15 pt / 13.64% removed) vs current (0 pt / 0.00% removed) bound to exact labeled elements
+    const initRawDd = page.locator(".offline-kv > div").filter({ has: page.locator("dt", { hasText: "Initial raw proposed weights (sum 110.00 pt)" }) }).locator("dd").first();
+    await expect(initRawDd).toContainText("completeness 40.00 pt");
+    await expect(initRawDd).not.toContainText("%");
+    const initUnavailDd = page.locator(".offline-kv > div").filter({ has: page.locator("dt", { hasText: "Initial unavailable share (original draft)" }) }).locator("dd").first();
+    await expect(initUnavailDd).toContainText("consistency 10.00 pt, accuracy 5.00 pt");
+    await expect(initUnavailDd).toContainText("15.00 pt removed (13.64% of raw total)");
+    await expect(initUnavailDd).toContainText("usable 95.00 pt");
+    const curUnavailDd = page.locator(".offline-kv > div").filter({ has: page.locator("dt", { hasText: "Current unavailable share (fresh preview)" }) }).locator("dd").first();
+    await expect(curUnavailDd).toContainText("0.00 pt removed (0.00% of raw total)");
+    await expect(curUnavailDd).toContainText("usable 100.00 pt");
+    await expect(page.getByText("0 · N/A (add in Rule Studio)")).toHaveCount(2);
+    expect(await page.locator(".weight-fill").nth(5).evaluate((el) => el.classList.contains("hatch"))).toBe(true);
     await expect(page.getByRole("button", { name: "Run quality checks" })).toBeDisabled();
 
     // Check untrusted script text stays inert.
@@ -369,12 +401,31 @@ test.describe("Offline AI workflow (hermetic)", () => {
     await expect(page.getByText("<script>alert(1)</script>", { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.querySelectorAll("script:not([src])").length)).toBe(0);
 
-    // Edit weights -> invalidates review -> preview -> confirm -> run.
+    // Edit weights (put 20 on consistency, 10 on accuracy -> 30 pt current unavailable) -> invalidates review while keeping initial evidence
     await page.locator("#weight-completeness").fill("25");
     await page.locator("#weight-uniqueness").fill("15");
+    await page.locator("#weight-validity").fill("30");
+    await page.locator("#weight-consistency").fill("20");
+    await page.locator("#weight-accuracy").fill("10");
     await expect(page.getByText(/Review invalidated/i)).toBeVisible();
+    await expect(initUnavailDd).toContainText("15.00 pt removed (13.64% of raw total)");
+    await expect(curUnavailDd).toContainText("Hidden until Preview current changes succeeds.");
+    await expect(page.locator("#offline-review-confirm")).toBeDisabled();
+
+    // First preview attempt fails with 503 -> initial evidence stays visible, current stays hidden, confirm stays disabled
+    await page.getByRole("button", { name: "Preview current changes" }).click();
+    await expect(page.getByRole("alert")).toContainText("Preview temporarily unavailable.");
+    await expect(initUnavailDd).toContainText("15.00 pt removed (13.64% of raw total)");
+    await expect(curUnavailDd).toContainText("Hidden until Preview current changes succeeds.");
+    await expect(page.locator("#offline-review-confirm")).toBeDisabled();
+
+    // Retry preview -> succeeds with distinct current 30.00 pt removed (30.00% of raw total), initial still 15.00 pt / 13.64%
     await page.getByRole("button", { name: "Preview current changes" }).click();
     await expect(page.getByText(fp2)).toBeVisible();
+    await expect(initUnavailDd).toContainText("15.00 pt removed (13.64% of raw total)");
+    await expect(curUnavailDd).toContainText("consistency 20.00 pt, accuracy 10.00 pt");
+    await expect(curUnavailDd).toContainText("30.00 pt removed (30.00% of raw total)");
+    await expect(curUnavailDd).toContainText("usable 70.00 pt");
 
     // Narrow 320px, 200% zoom, forced-colors, and keyboard focus check on review screen.
     await page.setViewportSize({ width: 320, height: 568 });
@@ -396,7 +447,7 @@ test.describe("Offline AI workflow (hermetic)", () => {
     await expect(page.getByText(`Offline AI · ${PINNED_MODEL}`)).toBeVisible();
     await expect(page.getByText(PINNED_DIGEST)).toBeVisible();
     expect(pageErrors).toEqual([]);
-    expect(expected503ConsoleErrors).toHaveLength(1);
+    expect(expected503ConsoleErrors).toHaveLength(2);
     expect(unexpectedConsoleErrors).toEqual([]);
     expect(unexpectedBadResponses).toEqual([]);
   });

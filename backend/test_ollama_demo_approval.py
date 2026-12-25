@@ -128,6 +128,13 @@ class TestOllamaDemoApproval(unittest.TestCase):
             self.assertEqual(rev["displaced_implicit_checks"], [])
             self.assertIn("consistency", rev["weight_report"]["unavailable_dimensions"])
             self.assertIn("timeliness", rev["weight_report"]["unavailable_dimensions"])
+            self.assertTrue(
+                any(i["code"] == "weighted_unavailable_dimension" and "consistency" in i["message"] for i in rev["unresolved_issues"])
+            )
+            self.assertTrue(
+                any(i["code"] == "weighted_unavailable_dimension" and "timeliness" in i["message"] for i in rev["unresolved_issues"])
+            )
+            self.assertEqual(rev["initial_weight_report"], bp["offline_review"]["initial_weight_report"])
             self.assertNotEqual(rev["review_fingerprint"], bp["offline_review"]["review_fingerprint"])
             self.assertNotIn("overall_score", rev)
             prev_by_id = {p["rule_id"]: p for p in rev["previews"]}

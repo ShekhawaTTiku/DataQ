@@ -747,4 +747,316 @@ describe("OfflinePlanning workflow", () => {
     expect(screen.getByRole("button", { name: "Step 4, Quality Dashboard" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByLabelText(/I have reviewed/i)).toBeDisabled();
   });
+
+  it("drives a real mocked Rule Studio child revision while preserving original explanations and requiring re-confirmation", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.fetchHealth).mockResolvedValue({
+      status: "ok",
+      gemini_configured: false,
+      gemini_model: "gemini-4-hydrogen",
+      groq_configured: false,
+      groq_model: "openai/gpt-oss-120b",
+      offline_ai_enabled: true,
+    });
+    const fp1 = "a".repeat(64);
+    const fp2 = "b".repeat(64);
+    const initRaw = { completeness: 30, uniqueness: 25, validity: 35, consistency: 10, accuracy: 0, timeliness: 0 };
+    const initNorm = { completeness: 33.33, uniqueness: 27.78, validity: 38.89, consistency: 0, accuracy: 0, timeliness: 0 };
+    const bp = makeBlueprint(fp1);
+    bp.weights = initNorm;
+    bp.overall_strategy = "Initial draft summary: grounded verified facts.";
+    bp.dimension_rationales = {
+      ...bp.dimension_rationales,
+      consistency: "Initial draft — Unavailable (0 enabled cross-column comparison rules). Weight: 10.00 pt raw removed.",
+    };
+    bp.offline_review!.initial_draft = { suggested_rules: bp.suggested_rules, weights: initNorm, raw_weights: initRaw };
+    bp.offline_review!.initial_weight_report = {
+      ...bp.offline_review!.initial_weight_report!,
+      raw_weights: initRaw,
+      raw_total: 100,
+      unavailable_dimensions: ["consistency", "accuracy", "timeliness"],
+      na_raw_weight: 10,
+      na_weight_share_pct: 10,
+      usable_weight_sum: 90,
+      normalized_weights: initNorm,
+    };
+    bp.offline_review!.current_weights = initNorm;
+    bp.offline_review!.executable_covered_count = 0;
+    bp.offline_review!.executable_total_count = 0;
+    bp.offline_review!.initial_corrections = [
+      {
+        action: "derived_technical_check",
+        code: "derived_technical_check",
+        message: "Added DataQ-derived check.",
+        rule_id: "val_1",
+        dimension: "validity",
+      },
+    ];
+    bp.offline_review!.weight_report = {
+      ...bp.offline_review!.weight_report,
+      raw_weights: initNorm,
+      raw_total: 100,
+      unavailable_dimensions: ["validity", "consistency", "accuracy", "timeliness"],
+      na_raw_weight: 38.89,
+      na_weight_share_pct: 38.89,
+      usable_weight_sum: 61.11,
+      normalized_weights: { completeness: 54.54, uniqueness: 45.46, validity: 0, consistency: 0, accuracy: 0, timeliness: 0 },
+    };
+    bp.offline_review!.previews = [
+      {
+        ...bp.offline_review!.previews[0],
+        status: "zero_eligible",
+        checked: 0,
+        failed: 0,
+        failure_percent: null,
+      },
+    ];
+    bp.offline_review!.unresolved_issues = [
+      {
+        code: "technical_coverage_gap",
+        severity: "warning",
+        message: "Missing technical check on extra_col.",
+        req_id: null,
+        column: null,
+      },
+    ];
+
+    const childRules = {
+      ...bp.suggested_rules,
+      consistency_rules: [
+        {
+          id: "con_custom_1",
+          enabled: true,
+          left_col: "sku",
+          operator: "<=" as const,
+          right_col: "price",
+          description: "Custom consistency rule",
+        },
+      ],
+    };
+    const childBp: BlueprintResponse = {
+      ...bp,
+      blueprint_id: "bp-off-2",
+      parent_blueprint_id: "bp-off-1",
+      suggested_rules: childRules,
+      origins: [
+        ...bp.origins!,
+        { id: "con_custom_1", origin: "custom", editable: true, source_rule_id: null, original_origin: null },
+      ],
+      offline_review: {
+        ...bp.offline_review!,
+        blueprint_id: "bp-off-2",
+        review_fingerprint: fp2,
+        current_rules: childRules,
+        current_weights: initNorm,
+        weight_report: {
+          ...bp.offline_review!.weight_report,
+          raw_weights: initNorm,
+          unavailable_dimensions: ["validity", "accuracy", "timeliness"],
+          na_raw_weight: 38.89,
+          na_weight_share_pct: 38.89,
+          usable_weight_sum: 61.11,
+        },
+        previews: [
+          ...bp.offline_review!.previews,
+          {
+            rule_id: "con_custom_1",
+            rule_group: "consistency_rules",
+            status: "evaluated",
+            checked: 12,
+            failed: 0,
+            failure_percent: 0,
+            extreme_impact: false,
+            all_failed: false,
+            comparison_mode: "text",
+            unintended_text_ordering: true,
+            is_implicit_auto: false,
+            unavailable_reason: null,
+          },
+        ],
+        unresolved_issues: [],
+      },
+    };
+    vi.mocked(api.generateOfflineBlueprint).mockResolvedValue(bp);
+    vi.mocked(api.post).mockResolvedValueOnce(childBp);
+
+    await goToContext(user);
+    await user.click(screen.getByRole("radio", { name: /Plan offline with local Qwen3\.5/i }));
+    await user.selectOptions(screen.getByLabelText(/Business domain/i), "Supply Chain / Inventory");
+    await user.type(screen.getByLabelText(/Dataset purpose/i), "Audit.");
+    await user.click(screen.getByRole("button", { name: /Generate offline AI blueprint/i }));
+
+    await screen.findByRole("heading", { name: "Offline AI scoring blueprint review" });
+    expect(screen.getByText(/Initial draft strategy and rationales describe the original verified proposal/i)).toBeVisible();
+    expect(screen.getByText(/0\/0 stated executable requirements/i)).toBeVisible();
+    expect(screen.getByText("1 enabled · 0 eligible (N/A)")).toBeVisible();
+    expect(screen.getAllByText("0 · N/A (add in Rule Studio)").length).toBe(2);
+    // Validity segment in weight-bar must be hatched when zero eligible!
+    expect(document.querySelectorAll(".weight-fill")[2]).toHaveClass("hatch");
+    expect(document.querySelectorAll(".weight-fill")[4]).toHaveClass("hatch");
+
+    await user.click(screen.getByText(/Suggested rules/i));
+    expect(await screen.findByText("DataQ-derived technical check")).toBeVisible();
+
+    // Confirm initial draft, then open Rule Studio and create a real child revision adding consistency
+    await user.click(screen.getByLabelText(/I have reviewed/i));
+    expect(screen.getByRole("button", { name: "Run quality checks" })).toBeEnabled();
+
+    await user.click(screen.getByText("Rule studio"));
+    await user.click(screen.getByRole("button", { name: "Add consistency rule" }));
+    // Pending Rule Studio edits disable confirm & hide stale current preview while keeping initial evidence
+    expect(screen.getByLabelText(/I have reviewed/i)).toBeDisabled();
+    expect(screen.getByText("Initial unavailable share (original draft)").parentElement).toHaveTextContent("10.00 pt removed (10.00% of raw total)");
+    await user.click(screen.getByRole("button", { name: "Apply rule changes" }));
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      "/api/datasets/ds-inv/blueprints/bp-off-1/revisions",
+      expect.objectContaining({
+        profile_id: "prof-1",
+        custom: expect.arrayContaining([expect.objectContaining({ kind: "consistency", left_col: "sku", right_col: "price" })]),
+      }),
+      expect.any(AbortSignal)
+    ));
+    await waitFor(() => expect(screen.getByText(fp2)).toBeVisible());
+
+    // Original initial explanations and initial unavailable share remain immutable
+    expect(screen.getByText("Initial draft summary: grounded verified facts.")).toBeVisible();
+    expect(screen.getByText(/Initial draft — Unavailable \(0 enabled cross-column comparison rules\)/)).toBeVisible();
+    expect(screen.getByText("Initial unavailable share (original draft)").parentElement).toHaveTextContent("10.00 pt removed (10.00% of raw total)");
+    // Current applicability updated: consistency is now 1 enabled · 1 evaluable and NOT hatched
+    expect(screen.getByText("1 enabled · 1 evaluable")).toBeVisible();
+    expect(document.querySelectorAll(".weight-fill")[4]).not.toHaveClass("hatch");
+    expect(screen.getByText("Custom / revised · Unintended text ordering · mode: text")).toBeVisible();
+    // Fresh child review requires explicit re-confirmation before running checks
+    expect(screen.getByLabelText(/I have reviewed/i)).not.toBeChecked();
+    expect(screen.getByLabelText(/I have reviewed/i)).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Run quality checks" })).toBeDisabled();
+  });
+
+  it("shows honest unusable-weight caption in BlueprintStep and recovers after valid edit and preview refresh", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.fetchHealth).mockResolvedValue({
+      status: "ok",
+      gemini_configured: false,
+      gemini_model: "gemini-4-hydrogen",
+      groq_configured: false,
+      groq_model: "openai/gpt-oss-120b",
+      offline_ai_enabled: true,
+    });
+    const fpInit = "1".repeat(64);
+    const fpUnusable = "2".repeat(64);
+    const fpRecovered = "3".repeat(64);
+    const initWeights = { completeness: 50, uniqueness: 50, validity: 0, consistency: 0, accuracy: 0, timeliness: 0 };
+    const unusableWeights = { completeness: 0, uniqueness: 0, validity: 0, consistency: 0, accuracy: 100, timeliness: 0 };
+    const recoveredWeights = { completeness: 60, uniqueness: 40, validity: 0, consistency: 0, accuracy: 0, timeliness: 0 };
+
+    const bp = makeBlueprint(fpInit);
+    bp.weights = initWeights;
+    bp.offline_review!.initial_draft = { suggested_rules: bp.suggested_rules, weights: initWeights, raw_weights: initWeights };
+    bp.offline_review!.initial_weight_report = {
+      ...bp.offline_review!.initial_weight_report!,
+      raw_weights: initWeights,
+      normalized_weights: initWeights,
+    };
+    bp.offline_review!.current_weights = initWeights;
+    bp.offline_review!.weight_report = {
+      ...bp.offline_review!.weight_report,
+      raw_weights: initWeights,
+      normalized_weights: initWeights,
+    };
+
+    const unusableReview = makeReview(fpUnusable, unusableWeights);
+    unusableReview.weight_report = {
+      raw_weights: unusableWeights,
+      raw_total: 100,
+      raw_total_valid: true,
+      zero_total: false,
+      unavailable_dimensions: ["timeliness", "consistency", "accuracy"],
+      na_raw_weight: 100,
+      na_weight_share_pct: 100,
+      normalized_weights: null,
+      usable_weight_sum: 0,
+      is_usable: false,
+      missing_freshness_priority: false,
+      timeliness_all_blank: false,
+      adjusted_dimensions: ["accuracy"],
+    };
+    unusableReview.unresolved_issues = [
+      {
+        code: "weighted_unavailable_dimension",
+        severity: "warning",
+        message: "Dimension 'accuracy' carries 100.00 raw weight point(s) but is unavailable. No usable weight remains across applicable dimensions; weights cannot be redistributed until positive weight is assigned to an applicable dimension.",
+        req_id: null,
+        column: null,
+      },
+    ];
+
+    const recoveredReview = makeReview(fpRecovered, recoveredWeights);
+    recoveredReview.weight_report = {
+      ...recoveredReview.weight_report,
+      raw_weights: recoveredWeights,
+      raw_total: 100,
+      raw_total_valid: true,
+      zero_total: false,
+      unavailable_dimensions: ["timeliness", "consistency", "accuracy"],
+      na_raw_weight: 0,
+      na_weight_share_pct: 0,
+      normalized_weights: recoveredWeights,
+      usable_weight_sum: 100,
+      is_usable: true,
+    };
+
+    vi.mocked(api.generateOfflineBlueprint).mockResolvedValue(bp);
+    vi.mocked(api.previewOfflineBlueprint)
+      .mockResolvedValueOnce(unusableReview)
+      .mockResolvedValueOnce(recoveredReview);
+
+    await goToContext(user);
+    await user.click(screen.getByRole("radio", { name: /Plan offline with local Qwen3\.5/i }));
+    await user.selectOptions(screen.getByLabelText(/Business domain/i), "Supply Chain / Inventory");
+    await user.type(screen.getByLabelText(/Dataset purpose/i), "Unusable weight check.");
+    await user.click(screen.getByRole("button", { name: /Generate offline AI blueprint/i }));
+    await screen.findByRole("heading", { name: "Offline AI scoring blueprint review" });
+
+    // Edit weights to 100% on unavailable accuracy and refresh preview
+    const comp = screen.getByLabelText("Completeness weight");
+    const uniq = screen.getByLabelText("Uniqueness weight");
+    const acc = screen.getByLabelText("Accuracy weight");
+    await user.clear(comp);
+    await user.type(comp, "0");
+    await user.clear(uniq);
+    await user.type(uniq, "0");
+    await user.clear(acc);
+    await user.type(acc, "100");
+    await user.click(screen.getByRole("button", { name: "Preview current changes" }));
+    await waitFor(() => expect(screen.getByText(fpUnusable)).toBeVisible());
+
+    // Honest unusable caption, zero conflicting "is redistributed" claim anywhere in step, confirm & score disabled
+    const weightNote = document.querySelector(".weight-note");
+    expect(weightNote).not.toBeNull();
+    expect(weightNote!.textContent).toMatch(/no usable weight remains/i);
+    expect(weightNote!.textContent).toMatch(/positive weight/i);
+    expect(document.body.textContent).not.toMatch(/is redistributed/i);
+    expect(screen.getByText(/No usable weight remains\./i)).toBeVisible();
+    expect(screen.getByLabelText(/I have reviewed/i)).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Run quality checks" })).toBeDisabled();
+
+    // Recover by shifting positive weight to applicable dimensions and refreshing preview
+    await user.clear(comp);
+    await user.type(comp, "60");
+    await user.clear(uniq);
+    await user.type(uniq, "40");
+    await user.clear(acc);
+    await user.type(acc, "0");
+    await user.click(screen.getByRole("button", { name: "Preview current changes" }));
+    await waitFor(() => expect(screen.getByText(fpRecovered)).toBeVisible());
+
+    expect(document.querySelector(".weight-note")!.textContent).toMatch(/is redistributed across assessed dimensions/i);
+    expect(screen.queryByText(/No usable weight remains\./i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/I have reviewed/i)).toBeEnabled();
+    expect(screen.getByLabelText(/I have reviewed/i)).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Run quality checks" })).toBeDisabled();
+    await user.click(screen.getByLabelText(/I have reviewed/i));
+    expect(screen.getByRole("button", { name: "Run quality checks" })).toBeEnabled();
+  });
 });

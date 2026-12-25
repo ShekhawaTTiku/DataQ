@@ -3,6 +3,7 @@ import type {
   DimensionKey,
   DimensionWeights,
   OfflineReview as OfflineReviewData,
+  OfflineWeightReport,
   SuggestedRules,
 } from "../types";
 import { ruleLabel } from "./BlueprintStep";
@@ -23,6 +24,39 @@ function formatWeights(weights: DimensionWeights | null | undefined): string {
   return DIM_ORDER.map((k) => `${k} ${weights[k].toFixed(2)}%`).join(" · ");
 }
 
+function formatRawWeights(weights: DimensionWeights | null | undefined): string {
+  if (!weights) return "Unavailable";
+  return DIM_ORDER.map((k) => `${k} ${weights[k].toFixed(2)} pt`).join(" · ");
+}
+
+function formatUnavailableShare(report: OfflineWeightReport): string {
+  const share =
+    report.na_weight_share_pct === null
+      ? "N/A — 0 raw total"
+      : `${report.na_weight_share_pct.toFixed(2)}% of raw total`;
+  const unusableNote =
+    report.usable_weight_sum <= 0 && report.raw_total > 0
+      ? " · No usable weight remains; cannot redistribute"
+      : "";
+  if (!report.unavailable_dimensions.length) {
+    return `None · 0.00 pt removed (${share}) · raw total ${report.raw_total.toFixed(2)} pt · usable ${report.usable_weight_sum.toFixed(2)} pt${unusableNote}`;
+  }
+  const removedByDim = report.unavailable_dimensions
+    .map((dim) => `${dim} ${report.raw_weights[dim].toFixed(2)} pt`)
+    .join(", ");
+  return `${removedByDim} · ${report.na_raw_weight.toFixed(2)} pt removed (${share}) · raw total ${report.raw_total.toFixed(2)} pt · usable ${report.usable_weight_sum.toFixed(2)} pt${unusableNote}`;
+}
+
+function formatFreshnessStatus(report: OfflineWeightReport): string {
+  if (report.missing_freshness_priority) {
+    return "Active freshness SLA has 0% normalized timeliness weight.";
+  }
+  if (report.timeliness_all_blank) {
+    return "Active date column is all blank; timeliness remains applicable and scores 0.";
+  }
+  return "No freshness priority warning.";
+}
+
 function findRuleLabel(rules: SuggestedRules, ruleId: string): string {
   const all = [
     ...rules.validity_checks,
@@ -31,6 +65,14 @@ function findRuleLabel(rules: SuggestedRules, ruleId: string): string {
   ];
   const hit = all.find((r) => r.id === ruleId);
   return hit ? ruleLabel(hit) : ruleId;
+}
+
+function allRuleIds(rules: SuggestedRules): Set<string> {
+  return new Set([
+    ...rules.validity_checks.map((r) => r.id),
+    ...rules.consistency_rules.map((r) => r.id),
+    ...rules.accuracy_rules.map((r) => r.id),
+  ]);
 }
 
 export function OfflineReviewPanel({
@@ -69,6 +111,36 @@ export function OfflineReviewPanel({
   const usable = Boolean(current?.weight_report.is_usable);
   const canConfirm = Boolean(current && !busy && isSumValid && usable);
   const settingsEntries = Object.entries(prov.settings).map(([k, v]) => `${k}=${String(v)}`).join(", ");
+  const initialReport = initialReview.initial_weight_report;
+  const derivedRuleIds = new Set(
+    initialReview.initial_corrections
+      .filter((c) => c.action === "derived_technical_check" && c.rule_id !== null)
+      .map((c) => c.rule_id as string)
+  );
+  const initialRuleIds = allRuleIds(initialReview.initial_draft.suggested_rules);
+  const enabledExplicitRules = [
+    ...currentRules.validity_checks,
+    ...currentRules.consistency_rules,
+    ...currentRules.accuracy_rules,
+  ].filter((r) => r.enabled);
+  const enabledExplicitIds = new Set(enabledExplicitRules.map((r) => r.id));
+  const evaluableExplicitCount = current
+    ? current.previews.filter(
+        (p) => !p.is_implicit_auto && enabledExplicitIds.has(p.rule_id) && p.status === "evaluated" && p.checked > 0
+      ).length
+    : 0;
+  const implicitAutoEvaluatedCount = current
+    ? current.previews.filter((p) => p.is_implicit_auto && p.status === "evaluated" && p.checked > 0).length
+    : 0;
+  const implicitAutoTotalCount = current
+    ? current.previews.filter((p) => p.is_implicit_auto).length
+    : 0;
+  const hasTechnicalGap = Boolean(
+    current?.unresolved_issues.some((i) => i.code === "technical_coverage_gap")
+  );
+  const hasDirectionWarning = Boolean(
+    current?.unresolved_issues.some((i) => i.code === "suspect_comparison_direction")
+  );
 
   return (
     <section className="offline-review" aria-labelledby="offline-review-heading">
@@ -182,19 +254,61 @@ export function OfflineReviewPanel({
               ? `${current.executable_covered_count} / ${current.executable_total_count} executable requirements covered`
               : "Pending preview refresh"}
           </dd>
+          {current && current.executable_total_count === 0 && (
+            <dd className="detail">
+              No stated executable business requirements; 0/0 does not mean complete dataset or technical coverage.
+            </dd>
+          )}
+          {current && hasTechnicalGap && (
+            <dd className="detail">
+              Technical format gaps remain (see unresolved issues below). Stated requirement coverage is separate from technical format checks.
+            </dd>
+          )}
+        </div>
+        <div>
+          <dt>Enabled vs. evaluable checks</dt>
+          <dd className={current ? "data" : "detail"}>
+            {current
+              ? `${enabledExplicitRules.length} enabled explicit (${evaluableExplicitCount} evaluable)${
+                  current.implicit_validity_active
+                    ? ` · ${implicitAutoTotalCount} implicit automatic (${implicitAutoEvaluatedCount} evaluable)`
+                    : ""
+                }${derivedRuleIds.size ? ` · ${derivedRuleIds.size} DataQ-derived in initial draft` : ""}`
+              : "Hidden until Preview current changes succeeds."}
+          </dd>
         </div>
       </dl>
 
       <div className="offline-section">
         <h3 className="detail"><strong>Weights: initial proposal vs. current selection</strong></h3>
+        <p className="detail">
+          Initial draft snapshots preserve the model’s raw weights in points (pt) even when the raw total differs from 100.
+          Normalized weights are percentages (%) of usable weight. Analyst slider choices are never overwritten.
+        </p>
         <dl className="offline-kv">
           <div>
-            <dt>Initial raw proposed weights (sum {initialReview.initial_weight_report?.raw_total.toFixed(2) ?? "N/A"})</dt>
-            <dd className="data">{formatWeights(initialReview.initial_draft.raw_weights)}</dd>
+            <dt>Initial raw proposed weights (sum {initialReport ? `${initialReport.raw_total.toFixed(2)} pt` : "N/A"})</dt>
+            <dd className="data">{formatRawWeights(initialReview.initial_draft.raw_weights)}</dd>
           </div>
           <div>
             <dt>Initial normalized weights</dt>
-            <dd className="data">{formatWeights(initialReview.initial_draft.weights)}</dd>
+            <dd className="data">{formatWeights(initialReport ? initialReport.normalized_weights : initialReview.initial_draft.weights)}</dd>
+          </div>
+          <div>
+            <dt>Initial unavailable share (original draft)</dt>
+            <dd className={initialReport ? "data" : "detail"}>
+              {initialReport
+                ? formatUnavailableShare(initialReport)
+                : "Unavailable (initial weight report not recorded for this historical draft)."}
+            </dd>
+          </div>
+          <div>
+            <dt>Initial freshness status</dt>
+            <dd className="detail">
+              {initialReport
+                ? formatFreshnessStatus(initialReport)
+                : "Unavailable (initial weight report not recorded for this historical draft)."}
+            </dd>
           </div>
           <div>
             <dt>Current configured weights (analyst choice)</dt>
@@ -209,28 +323,18 @@ export function OfflineReviewPanel({
             </dd>
           </div>
           <div>
-            <dt>Unavailable share</dt>
+            <dt>Current unavailable share (fresh preview)</dt>
             <dd className={current ? "data" : "detail"}>
               {current
-                ? current.weight_report.unavailable_dimensions.length
-                  ? `${current.weight_report.unavailable_dimensions.join(", ")} · ${current.weight_report.na_raw_weight.toFixed(2)}% raw${
-                      current.weight_report.na_weight_share_pct !== null
-                        ? ` (${current.weight_report.na_weight_share_pct.toFixed(2)}% share)`
-                        : ""
-                    }`
-                  : "None (0.00%)"
+                ? formatUnavailableShare(current.weight_report)
                 : "Hidden until Preview current changes succeeds."}
             </dd>
           </div>
           <div>
-            <dt>Freshness status</dt>
+            <dt>Current freshness status</dt>
             <dd className="detail">
               {current
-                ? current.weight_report.missing_freshness_priority
-                  ? "Active freshness SLA has 0% timeliness weight."
-                  : current.weight_report.timeliness_all_blank
-                    ? "Active date column is all blank; timeliness remains applicable and scores 0."
-                    : "No freshness priority warning."
+                ? formatFreshnessStatus(current.weight_report)
                 : "Hidden until Preview current changes succeeds."}
             </dd>
           </div>
@@ -262,7 +366,14 @@ export function OfflineReviewPanel({
                     <td data-label="Outcome" className="data">{formatPreviewStatus(p)}</td>
                     <td data-label="Flags">
                       {[
-                        p.is_implicit_auto && "Implicit auto",
+                        p.is_implicit_auto
+                          ? "Implicit auto"
+                          : derivedRuleIds.has(p.rule_id)
+                            ? "DataQ-derived"
+                            : initialRuleIds.has(p.rule_id)
+                              ? "Model-proposed"
+                              : "Custom / revised",
+                        !p.is_implicit_auto && !enabledExplicitIds.has(p.rule_id) && "Disabled",
                         p.extreme_impact && "Extreme impact (>=50%)",
                         p.all_failed && "All failed",
                         p.unintended_text_ordering && "Unintended text ordering",
@@ -319,11 +430,16 @@ export function OfflineReviewPanel({
             {!current && (
               <p className="detail">Current unresolved issues are hidden until Preview current changes succeeds.</p>
             )}
+            {current && hasDirectionWarning && (
+              <Alert kind="caution">
+                <strong>Comparison direction warning.</strong> One or more enabled comparisons fail at least 50% of eligible pairs while the opposite direction passes more pairs. A better fit does not authorize reversing a rule; review business intent below.
+              </Alert>
+            )}
             {current && current.unresolved_issues.length > 0 && (
               <ul className="offline-list">
                 {current.unresolved_issues.map((issue, idx) => (
                   <li key={`${issue.code}-${idx}`}>
-                    <span className={issue.severity === "error" ? "offline-tag-warn" : "offline-tag"}>
+                    <span className={issue.severity === "error" || issue.code === "suspect_comparison_direction" ? "offline-tag-warn" : "offline-tag"}>
                       {issue.severity.toUpperCase()} ({issue.code}):
                     </span>{" "}
                     {issue.message}
@@ -333,11 +449,15 @@ export function OfflineReviewPanel({
             )}
             {initialReview.excluded_rules.length > 0 && (
               <div>
-                <p className="detail"><strong>Initial excluded proposed checks ({initialReview.excluded_rules.length})</strong></p>
+                <p className="detail"><strong>Initial excluded proposed checks ({initialReview.excluded_rules.length}) — initial draft evidence</strong></p>
                 <ul className="offline-list">
                   {initialReview.excluded_rules.map((ex, idx) => (
                     <li key={`${ex.signature_label}-${idx}`}>
-                      <span className="data">{ex.signature_label}</span> — {ex.message}
+                      <span className="data">{ex.signature_label}</span>{" "}
+                      {ex.message.includes("Direction warning:") && (
+                        <span className="offline-tag-warn">[Direction warning] </span>
+                      )}
+                      — {ex.message}
                     </li>
                   ))}
                 </ul>
@@ -345,7 +465,7 @@ export function OfflineReviewPanel({
             )}
             {initialReview.omitted_rules.length > 0 && (
               <div>
-                <p className="detail"><strong>Initial omitted checks (12-rule cap, {initialReview.omitted_rules.length})</strong></p>
+                <p className="detail"><strong>Initial omitted checks (12-rule cap, {initialReview.omitted_rules.length}) — initial draft evidence</strong></p>
                 <ul className="offline-list">
                   {initialReview.omitted_rules.map((om, idx) => (
                     <li key={`${om.signature_label}-${idx}`}>

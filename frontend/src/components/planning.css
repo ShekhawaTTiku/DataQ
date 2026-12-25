@@ -130,6 +130,7 @@ select:disabled { opacity: 1; color: var(--muted); background-color: var(--wash)
 .offline-recovery { display: flex; flex-wrap: wrap; gap: var(--sm); margin-top: var(--sm); }
 .offline-hash { overflow-wrap: anywhere; word-break: break-all; }
 .offline-disclosure-grid { display: grid; gap: var(--md); min-width: 0; }
+.offline-scope-note { margin-top: var(--xs); max-width: 60ch; }
 @container app (width < 44rem) {
   .offline-kv { grid-template-columns: minmax(0, 1fr); }
   .offline-review-actions { width: 100%; }

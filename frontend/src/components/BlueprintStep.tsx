@@ -80,11 +80,19 @@ export default function BlueprintStep({
   const local = blueprint.provider_used === "default_fallback";
   const offline = isOfflineBlueprint(blueprint);
   const initialOffline = blueprint.offline_review ?? null;
+  const freshOffline = offline && activeOfflineReview && !dirty && !isPreviewing && !previewError
+    ? activeOfflineReview
+    : null;
+  const derivedRuleIds = new Set(
+    offline && initialOffline
+      ? initialOffline.initial_corrections
+          .filter((c) => c.action === "derived_technical_check" && c.rule_id !== null)
+          .map((c) => c.rule_id as string)
+      : []
+  );
   const offlineReady = !offline || Boolean(
-    activeOfflineReview &&
-    !dirty &&
-    !isPreviewing &&
-    activeOfflineReview.weight_report.is_usable &&
+    freshOffline &&
+    freshOffline.weight_report.is_usable &&
     reviewConfirmed
   );
 
@@ -138,7 +146,66 @@ export default function BlueprintStep({
   };
 
 
-  const active = (key:DimensionKey) => key === "validity" || ruleCounts[key] > 0;
+  const active = (key:DimensionKey) =>
+    freshOffline
+      ? !freshOffline.weight_report.unavailable_dimensions.includes(key)
+      : key === "validity" || ruleCounts[key] > 0;
+
+  const offlineStatusCell = (key: DimensionKey) => {
+    if (!freshOffline) {
+      if (key === "validity" && !ruleCounts.validity) return <span className="detail">Automatic (pending)</span>;
+      return <span className="number">{ruleCounts[key]}</span>;
+    }
+    const unavailable = freshOffline.weight_report.unavailable_dimensions.includes(key);
+    if (key === "completeness") {
+      return unavailable ? <span className="detail">0 · N/A (0 cells)</span> : <span className="number">1</span>;
+    }
+    if (key === "uniqueness") {
+      return unavailable ? <span className="detail">0 · N/A (0 rows)</span> : <span className="number">1</span>;
+    }
+    if (key === "timeliness") {
+      if (unavailable) return <span className="detail">0 · N/A (historical/no date)</span>;
+      if (freshOffline.weight_report.timeliness_all_blank) return <span className="detail">1 · All blank (scores 0)</span>;
+      return <span className="detail">1 · Active</span>;
+    }
+    if (key === "validity") {
+      if (freshOffline.implicit_validity_active) {
+        const autoPrev = freshOffline.previews.filter((p) => p.is_implicit_auto);
+        const evalAuto = autoPrev.filter((p) => p.status === "evaluated" && p.checked > 0).length;
+        return unavailable
+          ? <span className="detail">Auto · 0 eligible (N/A)</span>
+          : <span className="detail">Auto · {evalAuto}/{autoPrev.length} evaluable</span>;
+      }
+      const valIds = new Set(rules.validity_checks.filter((r) => r.enabled).map((r) => r.id));
+      const evalVal = freshOffline.previews.filter(
+        (p) => !p.is_implicit_auto && valIds.has(p.rule_id) && p.status === "evaluated" && p.checked > 0
+      ).length;
+      return unavailable
+        ? <span className="detail">{ruleCounts.validity} enabled · 0 eligible (N/A)</span>
+        : <span className="detail">{ruleCounts.validity} enabled · {evalVal} evaluable</span>;
+    }
+    const groupKey = key === "consistency" ? "consistency_rules" : "accuracy_rules";
+    const enabledIds = new Set(rules[groupKey].filter((r) => r.enabled).map((r) => r.id));
+    const evalCount = freshOffline.previews.filter(
+      (p) => p.rule_group === groupKey && enabledIds.has(p.rule_id) && p.status === "evaluated" && p.checked > 0
+    ).length;
+    if (ruleCounts[key] === 0) {
+      return <span className="detail">0 · N/A (add in Rule Studio)</span>;
+    }
+    if (unavailable) {
+      return <span className="detail">{ruleCounts[key]} enabled · 0 eligible (N/A)</span>;
+    }
+    return <span className="detail">{ruleCounts[key]} enabled · {evalCount} evaluable</span>;
+  };
+
+  const offlineGapIssues = freshOffline
+    ? freshOffline.unresolved_issues.filter((i) =>
+        i.code === "technical_coverage_gap" ||
+        i.code === "weighted_unavailable_dimension" ||
+        i.code === "suspect_comparison_direction" ||
+        i.code === "zero_eligible_check"
+      )
+    : [];
   return (
     <fieldset disabled={isScoring} className="blueprint">
       <legend className="sr-only">Scoring plan</legend>
@@ -148,6 +215,11 @@ export default function BlueprintStep({
         <Alert kind="caution"><strong>Planning switched automatically.</strong> {blueprint.fallback_reason}</Alert>
       )}
       <p className="strategy">{blueprint.overall_strategy}</p>
+      {offline && (
+        <p className="detail offline-scope-note">
+          Initial draft strategy and rationales describe the original verified proposal before analyst edits.
+        </p>
+      )}
       <section className="weights">
         <div className="split">
           <h2 className="title">Dimension weights</h2>
@@ -162,7 +234,15 @@ export default function BlueprintStep({
             <span className={active(key) ? "weight-fill" : "weight-fill hatch"}/>
           </div>)}
         </div>
-        <p className="detail weight-note">Hatching marks dimensions with no active checks. Only assessed dimensions contribute to the final score.</p>
+        <p className="detail weight-note">
+          {offline
+            ? freshOffline
+              ? freshOffline.weight_report.is_usable
+                ? "Hatching marks dimensions with no usable evaluated checks (unavailable for scoring). Their weight is redistributed across assessed dimensions."
+                : "Hatching marks dimensions with no usable evaluated checks (unavailable for scoring). No usable weight remains; assign positive weight to an applicable dimension before redistribution."
+              : "Applicability is pending preview refresh. Hatching updates once Preview current changes succeeds."
+            : "Hatching marks dimensions with no active checks. Only assessed dimensions contribute to the final score."}
+        </p>
         <Ledger label="Dimension weights" className="weight-ledger">
           <thead><tr><th scope="col">Dimension</th><th scope="col">Adjust weight</th>
             <th scope="col" className="numeric">Weight</th><th scope="col" className="numeric">Enabled rules</th></tr></thead>
@@ -184,7 +264,7 @@ export default function BlueprintStep({
                 </div>
               </td>
               <td data-label="Enabled rules" className="numeric">
-                {key==="validity" && !ruleCounts.validity ? <span className="detail">Automatic</span> : <span className="number">{ruleCounts[key]}</span>}
+                {offline ? offlineStatusCell(key) : (key==="validity" && !ruleCounts.validity ? <span className="detail">Automatic</span> : <span className="number">{ruleCounts[key]}</span>)}
               </td>
             </tr>)}</tbody>
           <tfoot className="double-rule"><tr><th scope="row" colSpan={4}>
@@ -221,7 +301,8 @@ export default function BlueprintStep({
                   </label></td>
                   <th data-label="Column" scope="row" className="data">{"left_col" in rule ? rule.left_col + ", " + rule.right_col : rule.column}</th>
                   <td data-label="Rule"><span>{rule.description || ruleLabel(rule)}</span>
-                    {rule.description && rule.description !== ruleLabel(rule) && <span className="detail rule-test">{ruleLabel(rule)}</span>}</td>
+                    {rule.description && rule.description !== ruleLabel(rule) && <span className="detail rule-test">{ruleLabel(rule)}</span>}
+                    {offline && derivedRuleIds.has(rule.id) && <span className="detail rule-test">DataQ-derived technical check</span>}</td>
                   <td data-label="Dimension">{title}</td>
                 </tr>)}
               </tbody> : null)}
@@ -229,6 +310,20 @@ export default function BlueprintStep({
           </div> : <Alert kind="note">The planner didn’t suggest any additional rules.</Alert>}
         </>}
       </Disclosure>
+      {offline && freshOffline && (freshOffline.executable_total_count === 0 || offlineGapIssues.length > 0) && (
+        <Alert kind={offlineGapIssues.length > 0 ? "caution" : "note"}>
+          {freshOffline.executable_total_count === 0 && (
+            <span className="detail">
+              <strong>0/0 stated executable requirements.</strong> This reflects stated requirements only, not complete dataset or technical coverage.{" "}
+            </span>
+          )}
+          {offlineGapIssues.length > 0 && (
+            <span className="detail">
+              <strong>{offlineGapIssues.length} review notice(s) flagged</strong> (e.g., technical gaps, unavailable weighted dimensions, zero-eligible checks, or suspect comparison direction). Supply explicit requirements in context or use Rule Studio before confirming.
+            </span>
+          )}
+        </Alert>
+      )}
       {columns && revise && blueprint.profile_id && <RuleStudio plan={blueprint} columns={columns} rules={rules}
         valid={isSumValid} dirty={dirty} change={v=>{change(v);invalidate?.()}} apply={revise}/>}
       {offline && initialOffline && onPreviewOffline && onConfirmReview && onSwitchBaseline && (
